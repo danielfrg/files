@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { asView, back, current, forward, isIn, join, type History, nameOf, parent, parts, renamed, replace, start, visit } from "./history";
+import { asView, back, current, forward, isIn, isName, join, type History, nameOf, parent, parts, renamed, replace, start, visit } from "./history";
 
 const at = (...paths: string[]) => paths.reduce<History>((history, path) => visit(history, path), { paths: ["/"], index: 0 });
 
@@ -67,4 +67,9 @@ test("what is in a folder", () => {
   expect(isIn("/a/b", "/a")).toBe(true);
   expect(isIn("/ab", "/a")).toBe(false);
   expect(isIn("/a", "/")).toBe(true);
+});
+
+test("a name is one part of a path", () => {
+  for (const name of ["", ".", "..", "a/b", "/"]) expect(isName(name)).toBe(false);
+  for (const name of ["a", ".a", "...", "a b #1%?"]) expect(isName(name)).toBe(true);
 });

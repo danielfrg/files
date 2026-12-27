@@ -14,6 +14,11 @@ function nameOf(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+/** Why these failed, each reason once. */
+export function reasons(failed: Outcome["failed"]): string {
+  return [...new Set(failed.map((one) => one.detail))].join(". ");
+}
+
 /** Says what is in the trash now, and what isn't. */
 export function trashed({ done, failed }: Outcome): void {
   if (done.length > 0) {
@@ -21,8 +26,7 @@ export function trashed({ done, failed }: Outcome): void {
       action: { label: "Undo", onAction: () => void putBack(done.map((one) => one.id)) },
     });
   }
-  const [first] = failed;
-  if (first) toast.error(`${what(failed.map((one) => nameOf(one.path)))} not moved to the trash`, { description: first.detail });
+  if (failed.length > 0) toast.error(`${what(failed.map((one) => nameOf(one.path)))} not moved to the trash`, { description: reasons(failed) });
 }
 
 /** Takes these out of the trash. `names` are for those that stay in it. */
@@ -30,8 +34,7 @@ export async function putBack(ids: string[], names = new Map<string, string>()):
   const { done, failed } = await restore(ids);
   const paths = done.map((one) => one.path);
   announce({ folders: [...new Set(paths.map(parent))], paths, trash: true });
-  const [first] = failed;
-  if (first) toast.error(`${what(failed.map((one) => names.get(one.id) ?? "1 item"))} not restored`, { description: first.detail });
+  if (failed.length > 0) toast.error(`${what(failed.map((one) => names.get(one.id) ?? "1 item"))} not restored`, { description: reasons(failed) });
 }
 
 export function failed(title: string, error: unknown): void {

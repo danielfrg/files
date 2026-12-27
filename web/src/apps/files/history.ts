@@ -42,6 +42,11 @@ export function nameOf(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1) || "Files";
 }
 
+/** Whether something can be called `name`. The server knows more, like how long it can be. */
+export function isName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !name.includes("/");
+}
+
 /** Whether `path` is `folder`, or in it. */
 export function isIn(path: string, folder: string): boolean {
   return path === folder || folder === "/" || path.startsWith(`${folder}/`);

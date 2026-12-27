@@ -11,7 +11,8 @@
 <MenuContextTrigger class="menu-area" {disabled} {oncontextmenu}>{@render contents()}</MenuContextTrigger>
 
 <style>
-  :global([data-slot="menu-context-trigger"].menu-area) {
+  :global([data-slot="menu-context-trigger"].menu-area),
+  :global([data-slot="menu-context-trigger"].menu-area[data-open]) {
     display: flex;
     flex: 1;
     flex-direction: column;

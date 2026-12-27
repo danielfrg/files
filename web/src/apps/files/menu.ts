@@ -1,7 +1,10 @@
 // The keys for what can be done with files, as the menu shows them.
 const isApple = /Mac|iP(hone|ad)/.test(navigator.platform);
 
-export const TRASH_KEY = isApple ? "mod+backspace" : "delete";
+const hasKeys = !matchMedia("(pointer: coarse)").matches;
+
+export const RENAME_KEY = hasKeys ? "F2" : undefined;
+export const TRASH_KEY = hasKeys ? (isApple ? "mod+backspace" : "delete") : undefined;
 
 export function isTrashKey(event: KeyboardEvent): boolean {
   return event.key === "Delete" || (event.key === "Backspace" && event.metaKey);

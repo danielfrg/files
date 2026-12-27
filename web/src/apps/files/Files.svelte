@@ -13,12 +13,12 @@
   import { fileColumns } from "./columns";
   import { Folder } from "./folder.svelte";
   import FolderTree from "./FolderTree.svelte";
-  import { asView, back, current, forward, type History, isIn, join, nameOf, parent, replace, visit } from "./history";
+  import { asView, back, current, forward, type History, isIn, isName, join, nameOf, parent, replace, visit } from "./history";
   import Items from "./Items.svelte";
   import MenuArea from "./MenuArea.svelte";
   import PathBar from "./PathBar.svelte";
   import { choose, follow, forMenu, none } from "./selection";
-  import { isFromPointer, isTrashKey, TRASH_KEY } from "./menu";
+  import { isFromPointer, isTrashKey, RENAME_KEY, TRASH_KEY } from "./menu";
 
   let { data, active, update, setTitle }: AppProps = $props();
 
@@ -141,6 +141,7 @@
     const asked = naming;
     const place = path;
     if (!asked) return undefined;
+    if (!isName(name)) return "This name can't be used";
     try {
       const from = join(place, asked.name);
       const to = asked.isNew ? await createFolder(join(place, name)) : await rename(from, name);
@@ -225,7 +226,7 @@
 
 {#snippet forChosen()}
   <MenuItem value="open" disabled={!only?.openable || only.kind !== "folder"}><FolderOpen aria-hidden="true" />Open</MenuItem>
-  <MenuItem value="rename" shortcut="F2" disabled={!only}><Pencil aria-hidden="true" />Rename</MenuItem>
+  <MenuItem value="rename" shortcut={RENAME_KEY} disabled={!only}><Pencil aria-hidden="true" />Rename</MenuItem>
   <MenuItem value="trash" shortcut={TRASH_KEY}><Trash2 aria-hidden="true" />Move to trash</MenuItem>
 {/snippet}
 {#snippet forFolder()}
