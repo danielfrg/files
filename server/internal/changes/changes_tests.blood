@@ -126,3 +126,31 @@ test "names change on disks without links too, and still replace nothing" {
         }?
     }
 }
+
+/// Right after `film` has its second name, another app saves it like most do: a new file, renamed over the old one.
+layer Saving(times: u64): std.sys.Fs needs { std.sys.Fs } {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        std.sys.Fs.link_os(from, to)?
+        if std.sync.Shared.with_mutex(count, { mut n => { n += 1; n } }) > times { return }
+        let name = from.display_safe()
+        std.sys.write_text("$name.tmp", "newer")?
+        std.sys.Fs.rename("$name.tmp", name)?
+    }
+    ..
+}
+
+test "what another app saves in the meantime isn't lost" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            provide { Saving(1) } { assert renamed(root, "/film", "new") == "/new" }
+            assert std.sys.Fs.read_text("$root/new")? == "newer"
+            assert !std.sys.Fs.exists("$root/film")?
+            // One that never stops saving keeps its file.
+            provide { Saving(100) } { assert renamed(root, "/new", "other") == "Failed" }
+            assert std.sys.Fs.read_text("$root/new")? == "newer"
+            assert !std.sys.Fs.exists("$root/other")?
+        }?
+    }
+}

@@ -1,0 +1,91 @@
+/// What happens when a disk, or the network to it, does what was asked and answers with an error. Nothing may get lost.
+namespace files.trash
+
+/// The new name is given up, and asking again says that the old one isn't there.
+layer LostRemove: std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        std.sys.Fs.remove(path)?
+        if path.ends_with("/film") { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+    }
+    ..
+}
+
+/// The same for renaming.
+layer LostRename: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        std.sys.Fs.rename(from, to)?
+        fail std.sys.IoError { kind: .NotFound, path: from.clone() }
+    }
+    ..
+}
+
+/// The old name can't be taken away.
+layer NoRemove: std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.ends_with("/film") { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a new name whose answer got lost is still a new name" {
+    provide { Fresh } {
+        with_root { root =>
+            provide { LostRemove } { assert files.changes.rename(root, "/film", "new")? == "/new" }
+            assert std.sys.Fs.read_text("$root/new")? == "film"
+            provide { LostRename } { assert files.changes.rename(root, "/shows", "series")? == "/series" }
+            assert std.sys.Fs.read_text("$root/series/one/a")? == "a"
+        }?
+    }
+}
+
+test "a name that can't be given up is kept, alone" {
+    provide { Fresh } {
+        with_root { root =>
+            provide { NoRemove } { assert (try files.changes.rename(root, "/film", "new")) is .Err(.NotAllowed) }
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            assert !std.sys.Fs.exists("$root/new")?
+        }?
+    }
+}
+
+test "what got to the trash is in the list, also when the answer got lost" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = ""
+            provide { LostRename } { id = put_one(root, "/film")? }
+            assert list(0, 10)?.total == 1
+            provide { LostRemove } { assert back(root, id) == "/film" }
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            assert list(0, 10)?.total == 0
+        }?
+    }
+}
+
+test "restoring what is still on its way to the trash leaves it where it is" {
+    provide { Fresh } {
+        with_root { root =>
+            // The steps of `put`, with somebody restoring in between.
+            let item = prepare(root, "/film", "ada")?
+            add([item.clone()])?
+            assert back(root, item.id) == "NotFound"
+            assert (try take(root, item)) is .Err(_)
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            assert list(0, 10)?.total == 0
+        }?
+    }
+}
+
+test "what is already back when it is restored leaves the trash" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = put_one(root, "/film")?
+            // The server stopped after giving it its old name, and before taking it out of the trash.
+            std.sys.Fs.link_os(std.path.OsPath.from_str("$root/.files-trash/$id/film"), std.path.OsPath.from_str("$root/film"))?
+            assert back(root, id) == "/film"
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            assert list(0, 10)?.total == 0
+            assert std.sys.Fs.list("$root/.files-trash")?.is_empty()
+        }?
+    }
+}

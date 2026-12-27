@@ -60,10 +60,13 @@ pub fn put(root: str, paths: [str], username: str) -> Vec<Moved>
             take(root, item)?
         }
         if result is .Err(e) {
-            forgotten.push(item.id.clone())
+            // The answer of a network disk can get lost after it did what was asked. It stays in the list unless it is
+            // sure that it isn't in the trash.
+            let place = look(root, item)
+            if place is .InTrash { continue }
+            if place is .Away { forgotten.push(item.id.clone()) }
             moved[i].id = ""
             moved[i].error = .Some(e)
-            if (try open_trash(root)) is .Ok(trash) { std.sys.Fs.remove("$trash/${item.id}") ?? () }
         }
     }
     forget(forgotten)
@@ -84,6 +87,20 @@ fn prepare(root: str, path: str, username: str) -> Item
     std.sys.Fs.create_dir_mode("$trash/$id", 0o700) catch { e => fail files.paths.from_io(e) }
     let size = if stat.kind is .File { stat.len.to_i64() } else { 0 }
     Item { id, name, path, kind: word(stat.kind), size, deleted: std.sys.Clock.wall().ns / 1_000_000, username: username.clone() }
+}
+
+enum Place { InTrash, Away, Unknown }
+
+/// Whether the item is in the trash. When it isn't, this also takes its folder away, so that it can't get there any
+/// more, not even when somebody is just moving it.
+fn look(root: str, item: Item) -> Place needs { std.sys.Fs } {
+    let trash = open_trash(root) catch { _ => return .Unknown }
+    let folder = "$trash/${item.id}"
+    let removed = try std.sys.Fs.remove(folder)
+    if removed is .Ok(_) { return .Away }
+    let there = try std.sys.Fs.exists("$folder/${item.name}")
+    if there is .Ok(yes) && yes { return .InTrash }
+    if removed is .Err(e) && e.kind is .NotFound { .Away } else { .Unknown }
 }
 
 fn take(root: str, item: Item) needs { std.sys.Fs } fails { files.paths.Error } {
@@ -140,18 +157,37 @@ pub fn restore(root: str, ids: [str]) -> Vec<Moved> needs { std.sys.Fs, sql.Db }
 fn put_back(root: str, item: Item) -> bool needs { std.sys.Fs } fails { files.paths.Error } {
     let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
     let trash = files.paths.join(top, files.paths.TRASH)
+    // Not gone for good when all of the trash is away, like when the disk isn't there.
+    let is_trash_there = std.sys.Fs.exists(trash) catch { e => fail files.paths.from_io(e) }
+    if !is_trash_there { fail .NotFound }
     let from = "$trash/${item.id}/${item.name}"
     let is_there = std.sys.Fs.exists(from) catch { e => fail files.paths.from_io(e) }
     if !is_there {
-        // Not for good when all of the trash is away, like when the disk isn't there.
-        if std.sys.Fs.exists(trash) ?? false { return false }
-        fail .NotFound
+        match look(root, item) {
+            .Away => return false,
+            .InTrash => {}
+            .Unknown => fail .Failed,
+        }
     }
     let (folder, name) = files.paths.split(item.path)?
     make_folders(root, folder)?
-    files.paths.in_folder(root, folder) { place => files.changes.move_entry(from, "$place/$name")? }?
+    files.paths.in_folder(root, folder) { place => bring(from, "$place/$name")? }?
     std.sys.Fs.remove("$trash/${item.id}") ?? ()
     true
+}
+
+fn bring(from: str, to: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    let moved = try files.changes.move_entry(from, to)
+    if moved is .Err(e) {
+        // The server can have stopped when it was in both places. Then it only has to leave the trash.
+        let here = try std.sys.Fs.stat(from)
+        let there = try std.sys.Fs.stat(to)
+        if e == .Exists && here is .Ok(one) && there is .Ok(other) && !(one.kind is .Dir) && files.changes.is_same(one, other) {
+            std.sys.Fs.remove(from) catch { e => fail files.paths.from_io(e) }
+            return
+        }
+        fail e
+    }
 }
 
 /// Makes the folder `path`, and those above it, where they aren't there.

@@ -1,6 +1,9 @@
 /// New folders and new names. Nothing here ever replaces something that is there.
 namespace files.changes
 
+/// How often a file that another app keeps saving is tried.
+const TRIES: u64 = 3
+
 /// Makes the folder `path`, and returns its path.
 pub fn create_folder(root: str, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
     let (folder, name) = files.paths.split(path)?
@@ -31,23 +34,41 @@ pub fn move_entry(from: str, to: str) needs { std.sys.Fs } fails { files.paths.E
     if from == to { return }
     if stat.kind is .Dir { return rename_free(from, to, stat)? }
     // Renaming replaces what is there, and a second name doesn't. So a file gets that first, and then loses the old one.
-    let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))
-    match linked {
-        .Ok(_) => {}
-        .Err(e) => {
+    for _ in 0u64..TRIES {
+        let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))
+        if linked is .Err(e) {
             // Not every disk has second names, and not everyone may give them.
             let is_impossible = e.kind is .NotPermitted || files.paths.from_io(e) == .Failed
             if is_impossible || e.kind is .Exists { return rename_free(from, to, stat)? }
             fail files.paths.from_io(e)
         }
-    }
-    std.sys.Fs.remove(from) catch {
-        e => {
-            std.sys.Fs.remove(to) ?? ()
+        let new = std.sys.Fs.stat(to) catch { e => fail files.paths.from_io(e) }
+        let old = try std.sys.Fs.stat(from)
+        if old is .Err(e) {
+            if e.kind is .NotFound { return }
             fail files.paths.from_io(e)
         }
+        if old is .Ok(now) && is_same(now, new) { return give_up(from, to, new)? }
+        // Another app saved a new file at `from`, and `to` is the one it replaced.
+        std.sys.Fs.remove(to) catch { e => fail files.paths.from_io(e) }
+    }
+    fail .Failed
+}
+
+/// Takes the name `from` away from a file that is also at `to`. An error doesn't say that nothing happened: the
+/// answer of a network disk can get lost. So `to` only goes away again when the file is seen at `from`.
+fn give_up(from: str, to: str, file: std.sys.Stat) needs { std.sys.Fs } fails { files.paths.Error } {
+    let removed = try std.sys.Fs.remove(from)
+    if removed is .Err(e) {
+        let left = try std.sys.Fs.stat(from)
+        if left is .Err(gone) && gone.kind is .NotFound { return }
+        if left is .Ok(now) && is_same(now, file) { std.sys.Fs.remove(to) ?? () }
+        fail files.paths.from_io(e)
     }
 }
+
+/// Whether both are the same file or folder. `false` when that can't be known.
+pub fn is_same(a: std.sys.Stat, b: std.sys.Stat) -> bool { a.file_id().is_some() && a.file_id() == b.file_id() }
 
 /// Renames when nothing is at `to`, or only the same thing on a disk that doesn't tell `a` from `A`.
 fn rename_free(from: str, to: str, stat: std.sys.Stat) needs { std.sys.Fs } fails { files.paths.Error } {
@@ -57,7 +78,14 @@ fn rename_free(from: str, to: str, stat: std.sys.Stat) needs { std.sys.Fs } fail
         let other = std.sys.Fs.stat(to) catch { e => fail files.paths.from_io(e) }
         // A file with two names isn't moved by renaming one to the other.
         let has_two_names = !(stat.kind is .Dir) && stat.nlink > 1
-        if stat.file_id().is_none() || other.file_id() != stat.file_id() || has_two_names { fail .Exists }
+        if !is_same(stat, other) || has_two_names { fail .Exists }
     }
-    std.sys.Fs.rename(from, to) catch { e => fail files.paths.from_io(e) }
+    let renamed = try std.sys.Fs.rename(from, to)
+    if renamed is .Err(e) {
+        // It can be done, with only the answer lost.
+        let is_gone = !(std.sys.Fs.exists(from) ?? true)
+        let there = try std.sys.Fs.stat(to)
+        if is_gone && there is .Ok(now) && is_same(now, stat) { return }
+        fail files.paths.from_io(e)
+    }
 }
