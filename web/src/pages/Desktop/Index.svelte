@@ -101,6 +101,8 @@
     display: flex;
     flex-direction: column;
     height: 100dvh;
+    user-select: none;
+    -webkit-user-select: none;
   }
   main {
     position: relative;

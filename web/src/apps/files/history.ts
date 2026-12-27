@@ -47,3 +47,16 @@ export function parts(path: string): { name: string; path: string }[] {
   const names = path.split("/").filter(Boolean);
   return ["/", ...names.map((_, i) => `/${names.slice(0, i + 1).join("/")}`)].map((path) => ({ name: nameOf(path), path }));
 }
+
+/** `data` if it is a view, or a new one: it comes from what the browser saved. */
+export function asView(data: unknown): View {
+  const view = data as View | null | undefined;
+  const paths = view?.history?.paths;
+  const isView =
+    Array.isArray(paths) &&
+    paths.every((path) => typeof path === "string") &&
+    paths[view?.history.index ?? -1] !== undefined &&
+    ["name", "size", "modified", "kind"].includes(view?.sort ?? "") &&
+    ["list", "grid"].includes(view?.view ?? "");
+  return isView ? (view as View) : start("/");
+}

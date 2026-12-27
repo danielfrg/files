@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { back, current, forward, join, type History, nameOf, parent, parts, visit } from "./history";
+import { asView, back, current, forward, join, type History, nameOf, parent, parts, start, visit } from "./history";
 
 const at = (...paths: string[]) => paths.reduce<History>((history, path) => visit(history, path), { paths: ["/"], index: 0 });
 
@@ -43,4 +43,12 @@ test("paths", () => {
     { name: "a", path: "/a" },
     { name: "b", path: "/a/b" },
   ]);
+});
+
+test("what isn't a view starts at the top", () => {
+  const view = { ...start("/a"), sort: "size", descending: true, view: "grid" };
+  expect(asView(view)).toEqual(view);
+  for (const old of [undefined, null, 7, {}, { history: { paths: [], index: 0 } }, { ...view, history: { paths: ["/a"], index: 4 } }, { ...view, sort: "color" }]) {
+    expect(asView(old)).toEqual(start("/"));
+  }
 });
