@@ -1,0 +1,49 @@
+// Where a Files window is, and where it has been.
+import type { Sort } from "../../lib/types";
+
+export type History = { paths: string[]; index: number };
+
+/** What a window remembers. */
+export type View = { history: History; sort: Sort; descending: boolean; view: "list" | "grid" };
+
+const MOST = 100;
+
+export function start(path: string): View {
+  return { history: { paths: [path], index: 0 }, sort: "name", descending: false, view: "list" };
+}
+
+export function current(history: History): string {
+  return history.paths[history.index] ?? "/";
+}
+
+export function visit(history: History, path: string): History {
+  if (path === current(history)) return history;
+  const paths = [...history.paths.slice(0, history.index + 1), path].slice(-MOST);
+  return { paths, index: paths.length - 1 };
+}
+
+export function back(history: History): History {
+  return { ...history, index: Math.max(0, history.index - 1) };
+}
+
+export function forward(history: History): History {
+  return { ...history, index: Math.min(history.paths.length - 1, history.index + 1) };
+}
+
+export function parent(path: string): string {
+  return path.slice(0, path.lastIndexOf("/")) || "/";
+}
+
+export function join(path: string, name: string): string {
+  return path === "/" ? `/${name}` : `${path}/${name}`;
+}
+
+export function nameOf(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1) || "Files";
+}
+
+/** The folders that lead to `path`, and itself. */
+export function parts(path: string): { name: string; path: string }[] {
+  const names = path.split("/").filter(Boolean);
+  return ["/", ...names.map((_, i) => `/${names.slice(0, i + 1).join("/")}`)].map((path) => ({ name: nameOf(path), path }));
+}
