@@ -1,0 +1,8 @@
+/// Who may do what with which files. Everything that lists or changes files asks here first.
+namespace files.permissions
+
+@derive(Copy, Eq, Show)
+pub enum Action { Read, Write }
+
+/// Whether a user with `role` may do `action` in `path`. Folders for members come later: until then they have none.
+pub fn may(role: str, _action: Action, _path: str) -> bool { role == "admin" }

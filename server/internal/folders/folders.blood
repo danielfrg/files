@@ -52,7 +52,10 @@ pub fn list(root: str, query: Query) -> Listing needs { std.sys.Fs } fails { fil
     }
 
     let found: Vec<Found> = []
-    for item in listed.entries { found.push(look(top, folder, item)) }
+    for item in listed.entries {
+        if folder == top && item.name == files.paths.TRASH { continue }
+        found.push(look(top, folder, item))
+    }
     for bytes in listed.invalid {
         // There is no way to ask for this name, so it is only shown.
         let name = std.text.from_utf8_lossy(bytes)
@@ -80,12 +83,12 @@ pub fn list(root: str, query: Query) -> Listing needs { std.sys.Fs } fails { fil
 }
 
 fn look(top: str, folder: str, item: std.sys.DirEntry) -> Found needs { std.sys.Fs } {
-    let place = if folder == "/" { "/${item.name}" } else { "$folder/${item.name}" }
+    let place = files.paths.join(folder, item.name)
     let kind = item.kind
     if kind is .Symlink {
         // Looked at like what it leads to, unless that is nowhere or outside.
         let target = std.sys.Fs.resolve(place) ?? ""
-        if !target.is_empty() && files.paths.is_inside(top, target) {
+        if !target.is_empty() && files.paths.is_open(top, target) {
             if (try std.sys.Fs.stat(target)) is .Ok(stat) {
                 kind = stat.kind
                 place = target

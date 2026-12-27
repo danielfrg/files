@@ -25,8 +25,8 @@ pub layer WebHandlers: files.routes.Web
 /// Sends each API route to its handler.
 pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status } {
     fn status(req: http.Request) -> http.Response { files.handlers.api.status.show(req) }
-    fn folders(path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
-        files.handlers.api.folders.show(path, sort, order, offset, limit)
+    fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
+        files.handlers.api.folders.show(req, path, sort, order, offset, limit)
     }
 }
 

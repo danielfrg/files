@@ -164,3 +164,18 @@ test "a name that isn't text is shown, but doesn't open" {
         assert !listing.entries[0].openable
     }
 }
+
+test "the trash isn't listed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/.files-trash/1")?
+        std.sys.Fs.make_dir_all("$root/a/.files-trash")?
+        std.sys.Fs.symlink(".files-trash", "$root/way")?
+        assert names(root, query("/"))? == "a | way"
+        assert list(root, query("/"))?.total == 2
+        assert !list(root, query("/"))?.entries[1].openable
+        assert names(root, query("/a"))? == ".files-trash"
+    }
+}

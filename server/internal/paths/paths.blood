@@ -4,7 +4,11 @@
 /// through `real`.
 namespace files.paths
 
-/// Why a path can't be used. Never has a real path in it.
+/// The folder in the root with what was deleted. It isn't listed, and no path leads to it.
+pub const TRASH: str = ".files-trash"
+const MAX_NAME: u64 = 255
+
+/// Why something can't be done with a path. Never has a real path in it.
 @derive(Copy, Eq, Show)
 pub enum Error {
     /// It doesn't look like `/a/b`.
@@ -16,6 +20,13 @@ pub enum Error {
     NotAllowed,
     /// There is something there, but not a folder.
     NotFolder,
+    /// There is already something with this name.
+    Exists,
+    BadName,
+    /// It would have to go to another disk.
+    OtherDisk,
+    /// The disk can only be read.
+    ReadOnly,
     /// The disk or the network has a problem.
     Failed,
 }
@@ -38,9 +49,55 @@ pub fn real(root: str, path: str) -> str needs { std.sys.Fs } fails { Error } {
     let top = std.sys.Fs.resolve(root) catch { e => fail from_io(e) }
     let place = std.sys.Fs.resolve("$top$path") catch { e => fail from_io(e) }
     // Before looking whether it exists, so that nobody learns what is outside.
-    if !is_inside(top, place) { fail .Outside }
+    if !is_open(top, place) { fail .Outside }
     let _stat = std.sys.Fs.stat(place) catch { e => fail from_io(e) }
     place
+}
+
+/// The folder of `path`, and its name in it. The root has none.
+pub fn split(path: str) -> (str, str) fails { Error } {
+    let path = clean(path)?
+    if path == "/" { fail .Bad }
+    let slash = path.rfind("/") ?? 0
+    let folder = if slash == 0 { "/" } else { path[0..slash].clone() }
+    (folder, path[slash + 1..path.len()].clone())
+}
+
+/// `folder` is `/` or has no slash at the end.
+pub fn join(folder: str, name: str) -> str { if folder == "/" { "/$name" } else { "$folder/$name" } }
+
+/// Whether something can be called `name`.
+pub fn check_name(name: str) fails { Error } {
+    if name.is_empty() || name == "." || name == ".." || name.len() > MAX_NAME { fail .BadName }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if byte < 32 || byte == 127 || byte == '/' { fail .BadName }
+    }
+}
+
+/// Runs `f` with where the folder `path` really is.
+///
+/// On Linux that is a way through the open folder. It stays the one that was checked, also when somebody puts a
+/// link in its place. Other systems have no such way, and get the path that was checked.
+pub fn in_folder<R>(root: str, path: str, f: |str| -> R from { f } fails E) -> R needs { std.sys.Fs } fails { Error, E } {
+    let place = real(root, path)?
+    let stat = std.sys.Fs.stat(place) catch { e => fail from_io(e) }
+    if !(stat.kind is .Dir) { fail .NotFolder }
+    let fd = std.sys.Fs.open(place, .ReadNonBlock) catch { e => fail from_io(e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let way = "/proc/self/fd/${fd.borrow().raw_fd()}"
+    let there = std.sys.Fs.resolve(way) ?? way
+    if there == way { return f(place)? }
+    let top = std.sys.Fs.resolve(root) catch { e => fail from_io(e) }
+    if !is_open(top, there) { fail .Outside }
+    f(way)?
+}
+
+/// Whether people can get to `place`: it is in the root, and not in the trash.
+pub fn is_open(top: str, place: str) -> bool {
+    if !is_inside(top, place) { return false }
+    // In any case, for disks that don't tell them apart.
+    !is_inside(std.text.lower(join(top, TRASH)), std.text.lower(place))
 }
 
 /// Whether `place` is `top` or in it. Compares whole names: `/root-2` isn't in `/root`.
@@ -52,6 +109,8 @@ pub fn from_io(error: std.sys.IoError) -> Error {
     match error.kind {
         .NotFound | .NotDir => .NotFound,
         .Denied | .NotPermitted => .NotAllowed,
+        .Exists | .NotEmpty => .Exists,
+        .Other { code } => if code == std.os.EXDEV { .OtherDisk } else if code == std.os.EROFS { .ReadOnly } else { .Failed },
         _ => .Failed,
     }
 }

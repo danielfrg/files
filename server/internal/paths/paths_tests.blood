@@ -44,3 +44,62 @@ test "a real path stays in the root" {
         assert found(base, "/out/nothing") == "Outside"
     }
 }
+
+test "the trash can't be reached" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("paths")?
+        defer dir.close_quiet()
+        let base = dir.path().clone()
+        place(base)?
+        std.sys.Fs.make_dir_all("$base/root/.files-trash/1")?
+        std.sys.write_text("$base/root/.files-trash/1/film", "film")?
+        std.sys.Fs.symlink(".files-trash", "$base/root/way")?
+        std.sys.Fs.create_dir("$base/root/.files-trash-2")?
+        for path in ["/.files-trash", "/.files-trash/1", "/.files-trash/1/film", "/.FILES-Trash", "/way", "/way/1/film", "/.files-trash/none"] {
+            let answer = found(base, path)
+            assert answer == "NotFound" || answer == "Outside"
+        }
+        assert found(base, "/.files-trash-2") == "/root/.files-trash-2"
+    }
+}
+
+test "a path splits into its folder and its name" {
+    let (folder, name) = split("/a/b c")?
+    assert folder == "/a"
+    assert name == "b c"
+    let (folder, name) = split("/a/")?
+    assert folder == "/"
+    assert name == "a"
+    for path in ["/", "", "a", "/a/.."] { assert (try split(path)) is .Err(_) }
+}
+
+test "a name is one plain part" {
+    let long = "a".repeat(256)
+    for name in ["", ".", "..", "a/b", "/", "a\u{0}", "a\nb", "a\u{7f}", long] { assert (try check_name(name)) is .Err(.BadName) }
+    for name in ["a", ".a", "...", "a #1%? ñ 🎬", "a".repeat(255)] { check_name(name)? }
+}
+
+test "a folder is used where it was checked, also when a link takes its place" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("paths")?
+        defer dir.close_quiet()
+        let base = dir.path().clone()
+        place(base)?
+        in_folder("$base/root", "/shows") { folder =>
+            assert std.sys.Fs.exists("$folder/one") ?? false
+            // Only Linux has a way to do things in a folder that is open.
+            if folder.starts_with("/proc/") {
+                std.sys.Fs.rename("$base/root/shows", "$base/root/moved") ?? ()
+                std.sys.Fs.symlink("$base/root-2", "$base/root/shows") ?? ()
+                std.sys.Fs.create_dir("$folder/new") ?? ()
+                assert std.sys.Fs.exists("$base/root/moved/new") ?? false
+                assert !(std.sys.Fs.exists("$base/root-2/new") ?? true)
+            }
+        }?
+        for (path, error) in [("/film.mkv", "NotFolder"), ("/out", "Outside"), ("/none", "NotFound")] {
+            let answer = try in_folder("$base/root", path) { _folder => () }
+            let .Err(e) = answer else { assert false; return }
+            assert "$e" == "Error.$error"
+        }
+    }
+}

@@ -19,9 +19,24 @@ pub fn of_path(error: files.paths.Error) -> http.Response {
         .NotFound | .Outside => problem(404, "not_found", "It isn't there"),
         .NotAllowed => problem(403, "not_allowed", "The server may not open it"),
         .NotFolder => problem(422, "not_folder", "It isn't a folder"),
+        .Exists => problem(409, "exists", "There is already something with this name"),
+        .BadName => problem(422, "bad_name", "This name can't be used"),
+        .OtherDisk => problem(409, "other_disk", "It is on another disk"),
+        .ReadOnly => problem(403, "read_only", "The files can only be read"),
         .Failed => problem(500, "failed", "The disk or the network has a problem"),
     }
 }
+
+/// Who sent `req`, if they may do `action` in `path`. If not, the answer.
+pub fn permitted(req: http.Request, action: files.permissions.Action, path: str) -> files.handlers.sessions.Me
+    needs { files.services.Accounts } fails { Refused } {
+    let user = files.handlers.sessions.current(req) catch { e => fail Refused { answer: of_account(e) } }
+    let .Some(me) = user else { fail Refused { answer: logged_out() } }
+    if !files.permissions.may(me.role, action, path) { fail Refused { answer: problem(403, "not_yours", "You have no access to this") } }
+    me
+}
+
+pub struct Refused { answer: http.Response }
 
 pub fn of_account(error: files.accounts.Error) -> http.Response {
     match error {

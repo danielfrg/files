@@ -5,7 +5,8 @@ layer TestAssets: files.inertia.Assets {
     fn current() -> files.inertia.Frontend { files.inertia.Frontend { tags: "", version: "v1" } }
 }
 
-/// Ada can log in with `right`, and then has the token `ada-token`. It works until she logs out.
+/// Ada can log in with `right`, and then has the token `ada-token`. It works until she logs out. Max has
+/// `max-token`, and is no admin.
 layer TestAccounts: files.services.Accounts {
     let ended: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
 
@@ -16,6 +17,7 @@ layer TestAccounts: files.services.Accounts {
     }
     fn user_of(token: str) -> Option<files.accounts.User> fails { files.accounts.Error } {
         if token == "broken" { fail .Storage { message: "/data/files.db is locked" } }
+        if token == "max-token" { return .Some(files.accounts.User { id: 2, username: "max", role: "member" }) }
         if token != "ada-token" || std.sync.Shared.with_mutex(ended, { mut e => e }) { return .None }
         .Some(files.accounts.User { id: 1, username: "ada", role: "admin" })
     }
@@ -57,6 +59,7 @@ bundle TestApp = {
 }
 
 const JSON: str = "Content-Type: application/json\r\n"
+const MEMBER: str = "Cookie: files_session=max-token\r\n"
 const SESSION: str = "Cookie: other=1; files_session=ada-token\r\n"
 
 fn body_of(res: http.Response) -> str { if res.body is .Text(text) { text.clone() } else { "" } }
@@ -184,5 +187,27 @@ test "the web client's files are served, and nothing outside their folder" {
         assert http.call(.Get, "/assets/../secret.txt").status != 200
         assert http.call(.Get, "/assets/%2e%2e/secret.txt").status != 200
         assert http.call(.Get, "/assets/%2e%2e%2fsecret.txt").status != 200
+    }
+}
+
+test "no other site can show the app in its page" {
+    provide { TestApp } {
+        for (path, status) in [("/login", 200u16), ("/", 303), ("/api/status", 401), ("/healthz", 200)] {
+            let res = http.call(.Get, path)
+            assert res.status == status
+            assert res.header("X-Frame-Options") == .Some("DENY")
+            assert res.header("Content-Security-Policy") == .Some("frame-ancestors 'none'")
+            assert res.header("X-Content-Type-Options") == .Some("nosniff")
+        }
+        assert http.call(.Get, "/", SESSION).header("X-Frame-Options") == .Some("DENY")
+        assert http.call(.Post, "/logout", "Host: files.example.com\r\nOrigin: https://example.com\r\n").header("X-Frame-Options") == .Some("DENY")
+    }
+}
+
+test "a member sees no folders yet" {
+    provide { TestApp } {
+        let res = http.call(.Get, "/api/folders?path=/", MEMBER)
+        assert res.status == 403
+        assert body_of(res).contains(r#""code":"not_yours""#)
     }
 }

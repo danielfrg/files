@@ -5,17 +5,25 @@ namespace files.routes
 pub layer Gate: http.App needs { http.App, files.services.Accounts } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
     fn handle(mut req: http.Request) -> http.Response {
-        let is_reading = req.method() == .Get || req.method() == .Head
-        if !is_reading && !is_own_origin(req) { return files.handlers.problem(403, "other_site", "Pages of other sites can't do this") }
-        let path = req.path().to_str() ?? ""
-        if !is_open(path) {
-            let user = files.handlers.sessions.current(req) catch { e => return files.handlers.of_account(e) }
-            if user.is_none() {
-                return if path == "/" { files.handlers.sessions.redirect(req, "/login") } else { files.handlers.logged_out() }
-            }
-        }
-        http.App.handle(mut req)
+        // No other site can show the app in its page, and get people to click in it.
+        answer(mut req)
+            .with_header("X-Frame-Options", "DENY")
+            .with_header("Content-Security-Policy", "frame-ancestors 'none'")
+            .with_header("X-Content-Type-Options", "nosniff")
     }
+}
+
+fn answer(mut req: http.Request) -> http.Response needs { http.App, files.services.Accounts } {
+    let is_reading = req.method() == .Get || req.method() == .Head
+    if !is_reading && !is_own_origin(req) { return files.handlers.problem(403, "other_site", "Pages of other sites can't do this") }
+    let path = req.path().to_str() ?? ""
+    if !is_open(path) {
+        let user = files.handlers.sessions.current(req) catch { e => return files.handlers.of_account(e) }
+        if user.is_none() {
+            return if path == "/" { files.handlers.sessions.redirect(req, "/login") } else { files.handlers.logged_out() }
+        }
+    }
+    http.App.handle(mut req)
 }
 
 /// What anyone can ask for.

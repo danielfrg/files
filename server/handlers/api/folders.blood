@@ -4,8 +4,9 @@ const DEFAULT_LIMIT: u64 = 500
 const MAX_LIMIT: u64 = 1000
 
 /// What is in the folder `path`.
-pub fn show(path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response
-    needs { files.services.Files } {
+pub fn show(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response
+    needs { files.services.Files, files.services.Accounts } {
+    let _me = files.handlers.permitted(req, .Read, path ?? "/") catch { e => return e.answer }
     let by: files.folders.Sort = match sort ?? "name" {
         "name" => .Name,
         "size" => .Size,

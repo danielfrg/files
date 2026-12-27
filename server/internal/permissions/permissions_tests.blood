@@ -1,0 +1,9 @@
+namespace files.permissions
+
+test "an admin may do everything, and others nothing yet" {
+    for action in [Action.Read, Action.Write] {
+        assert may("admin", action, "/shows")
+        assert !may("member", action, "/shows")
+        assert !may("", action, "/")
+    }
+}
