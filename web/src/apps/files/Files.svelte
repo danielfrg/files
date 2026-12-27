@@ -2,7 +2,7 @@
   import { ArrowLeft, ArrowRight, ArrowUp, LayoutGrid, List, RefreshCw } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
   import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type { AppProps } from "../../desktop/apps";
   import { listFolder } from "../../lib/api";
   import { formatCount, formatSize } from "../../lib/format";
@@ -45,6 +45,20 @@
     if (index >= 0) selection = choose(none, index);
   });
   onDestroy(() => folder.close());
+
+  let root: HTMLElement;
+
+  /** What had the keyboard can be gone, like the list when a folder is empty. Then the contents get it. */
+  async function keepKeyboard() {
+    await tick();
+    if (!active || document.activeElement !== document.body) return;
+    root.querySelector<HTMLElement>("[data-window-focus]")?.focus({ preventScroll: true });
+  }
+
+  $effect(() => {
+    void [path, folder.status, folder.entries];
+    untrack(() => void keepKeyboard());
+  });
 
   /** How much is chosen, when it is only files and all of them are known. */
   const chosenSize = $derived.by(() => {
@@ -104,7 +118,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="files" onkeydowncapture={key}>
+<div bind:this={root} class="files" onkeydowncapture={key}>
   <div class="tools">
     <Button data-variant="ghost" aria-label="Back" title="Back" disabled={view.history.index === 0} onclick={() => go(back(view.history))}>
       <ArrowLeft aria-hidden="true" />
@@ -121,7 +135,7 @@
     <Button data-variant="ghost" aria-label="Up" title="Up" disabled={path === "/"} onclick={() => go(visit(view.history, parent(path)))}>
       <ArrowUp aria-hidden="true" />
     </Button>
-    <PathBar {path} onvisit={(to) => go(visit(view.history, to))} />
+    <PathBar {path} onvisit={(to) => go(visit(view.history, to))} onclose={keepKeyboard} />
     <Button data-variant="ghost" aria-label="Refresh" title="Refresh" onclick={refresh}><RefreshCw aria-hidden="true" /></Button>
     <SegmentedControl aria-label="View" value={view.view} onValueChange={(value) => update({ ...view, view: value === "grid" ? "grid" : "list" })}>
       <SegmentedControlIndicator />
@@ -133,7 +147,7 @@
     <div class="tree"><FolderTree bind:this={tree} {path} onvisit={(to) => go(visit(view.history, to))} /></div>
     <div class="contents">
       {#if folder.problem && folder.status === "failed"}
-        <div class="message">
+        <div class="message" tabindex="-1" data-window-focus>
           {#if folder.problem.code === "not_allowed"}
             <p>You can't open this folder</p>
           {:else if folder.problem.code === "not_found" && path !== "/"}
@@ -145,7 +159,7 @@
           {/if}
         </div>
       {:else if folder.status === "ready" && folder.entries.length === 0}
-        <div class="message"><p>This folder is empty</p></div>
+        <div class="message" tabindex="-1" data-window-focus><p>This folder is empty</p></div>
       {:else}
         <Items
           place={`${sort} ${descending} ${path}`}
@@ -240,6 +254,7 @@
     padding: var(--space-6);
     color: var(--muted);
     text-align: center;
+    outline: none;
   }
   footer {
     display: flex;

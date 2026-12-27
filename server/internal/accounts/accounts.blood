@@ -77,17 +77,15 @@ struct Login { id: i64, password: str }
 pub fn log_in(username: str, password: str) -> str
     needs { sql.Db, std.sys.Clock, std.sys.Random, Attempts } fails { Error } {
     let key = std.text.lower(username.trim())
-    let seconds = Attempts.wait(key)
+    let seconds = Attempts.start(key)
     if seconds > 0 { fail .TooMany { seconds } }
     let found = sql"SELECT id, password FROM users WHERE name_key = $key".query_as<Login>() catch { e => fail storage(e) }
     if found.is_empty() {
         // Takes as long as for a user there is, so that nobody can find out the names.
         let _ = hash_password(password)?
-        Attempts.failed(key)
         fail .WrongLogin
     }
     if !password_matches(password, found[0].password) {
-        Attempts.failed(key)
         fail .WrongLogin
     }
     Attempts.succeeded(key)

@@ -117,3 +117,31 @@ test "the database doesn't have the token" {
         assert sql"SELECT count(*) FROM sessions WHERE token_hash = $token".scalar<i64>()? == 0
     }
 }
+
+/// A clock that goes back a second each time, like one that was read before waiting for others.
+layer BackwardsClock: std.sys.Clock {
+    let left: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+
+    fn now() -> u64 { std.sync.Shared.with(left, { a => a.fetch_sub(1_000_000_000, .AcqRel) }) }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+test "a clock that seems to go back doesn't stop the server" {
+    provide { BackwardsClock, Attempts.InMemory } {
+        for _ in 0..5 { assert Attempts.start("ada") == 0 }
+        assert Attempts.start("ada") == 30
+    }
+}
+
+test "attempts at the same time all count" {
+    provide { std.sys.Clock.Test, Attempts.InMemory } {
+        // None of them is known to be wrong yet.
+        for _ in 0..5 { assert Attempts.start("ada") == 0 }
+        assert Attempts.start("ada") == 30
+        assert Attempts.start("bob") == 0
+        Attempts.succeeded("ada")
+        assert Attempts.start("ada") == 0
+    }
+}

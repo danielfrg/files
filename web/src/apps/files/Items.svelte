@@ -58,8 +58,6 @@
   $effect(() => {
     void place;
     list.scrollTop = 0;
-    // What was pressed to get here can be gone, and the keyboard with it.
-    if (untrack(() => active) && document.activeElement === document.body) list.focus({ preventScroll: true });
   });
   $effect(() => {
     void entries;

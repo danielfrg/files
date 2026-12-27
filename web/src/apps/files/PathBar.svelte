@@ -3,7 +3,14 @@
   import { Input } from "@ui-sdk/svelte/input";
   import { parts } from "./history";
 
-  let { path, onvisit }: { path: string; onvisit: (path: string) => void } = $props();
+  type Props = {
+    path: string;
+    onvisit: (path: string) => void;
+    /** The text field is gone, and had the keyboard. */
+    onclose: () => void;
+  };
+
+  let { path, onvisit, onclose }: Props = $props();
 
   let isTyping = $state(false);
   let field = $state<HTMLElement>();
@@ -14,16 +21,22 @@
     input?.select();
   });
 
+  function close() {
+    if (!isTyping) return;
+    isTyping = false;
+    onclose();
+  }
+
   function visit(event: SubmitEvent) {
     event.preventDefault();
     const typed = String(new FormData(event.currentTarget as HTMLFormElement).get("path"));
-    isTyping = false;
+    close();
     onvisit(`/${typed.split("/").filter(Boolean).join("/")}`);
   }
 </script>
 
 {#if isTyping}
-  <form bind:this={field} onsubmit={visit} onfocusout={() => (isTyping = false)}>
+  <form bind:this={field} onsubmit={visit} onfocusout={close}>
     <Input
       name="path"
       aria-label="Path"
@@ -32,7 +45,7 @@
       autocapitalize="none"
       spellcheck={false}
       onkeydown={(event: KeyboardEvent) => {
-        if (event.key === "Escape") isTyping = false;
+        if (event.key === "Escape") close();
       }}
     />
   </form>

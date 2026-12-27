@@ -6,37 +6,35 @@ const WAIT_SECONDS: u64 = 30
 /// Only this many names are remembered, so that trying many can't fill the memory.
 const MAX_NAMES: u64 = 1000
 
-/// The wrong passwords, so that nobody can try them all. Only in memory.
+/// The attempts since the last right password, so that nobody can try them all. Only in memory.
 pub shareable service Attempts {
-    /// How many seconds a name has to wait, or 0.
-    fn wait(name: str) -> u64
-    fn failed(name: str)
+    /// Counts an attempt, before its password is checked: many at the same time can't all be free.
+    /// Returns how many seconds the name has to wait instead, or 0.
+    fn start(name: str) -> u64
     fn succeeded(name: str)
 }
 
-struct Failures { name: str, count: u64, last_ns: u64 }
+struct Tried { name: str, count: u64, last_ns: u64 }
 
 pub layer Attempts.InMemory: Attempts needs { std.sys.Clock } {
-    let names: std.sync.Shared<std.sync.Mutex<Vec<Failures>>> = std.sync.Shared.new_mutex<Vec<Failures>>([])
+    let names: std.sync.Shared<std.sync.Mutex<Vec<Tried>>> = std.sync.Shared.new_mutex<Vec<Tried>>([])
 
-    fn wait(name: str) -> u64 {
-        let now = std.sys.Clock.now()
+    fn start(name: str) -> u64 {
         std.sync.Shared.with_mutex(names, { mut all => {
-            let i = all.find_index({ f => f.name == name }) ?? return 0
-            if all[i].count < FREE_ATTEMPTS { return 0 }
-            let passed = (now - all[i].last_ns) / 1_000_000_000
-            if passed >= WAIT_SECONDS { 0 } else { WAIT_SECONDS - passed }
-        } })
-    }
-    fn failed(name: str) {
-        let now = std.sys.Clock.now()
-        std.sync.Shared.with_mutex(names, { mut all => {
+            // Read in here: outside, another task could save a later time first.
+            let now = std.sys.Clock.now()
             let count = 1u64
-            for f in all { if f.name == name { count = f.count + 1 } }
+            if all.find_index({ f => f.name == name }) is .Some(i) {
+                let last = all[i].last_ns
+                let passed = if now > last { (now - last) / 1_000_000_000 } else { 0 }
+                if all[i].count >= FREE_ATTEMPTS && passed < WAIT_SECONDS { return WAIT_SECONDS - passed }
+                count = all[i].count + 1
+            }
             all.retain({ f => f.name != name })
-            // The one that failed longest ago makes room.
+            // The one that was tried longest ago makes room.
             if all.len() >= MAX_NAMES { let _ = try all.remove(0) }
-            all.push(Failures { name: name.clone(), count, last_ns: now })
+            all.push(Tried { name: name.clone(), count, last_ns: now })
+            0
         } })
     }
     fn succeeded(name: str) {
