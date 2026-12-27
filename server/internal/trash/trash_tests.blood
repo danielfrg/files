@@ -21,20 +21,31 @@ fn with_root(f: |str| -> () from { f } fails E)
 
 fn error_name(e: files.paths.Error) -> str { "$e".replace("Error.", "") }
 
+/// Deletes one, and returns its id.
+fn put_one(root: str, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
+    let moved = put(root, [path.clone()], "ada")
+    if moved[0].error is .Some(e) { fail e }
+    moved[0].id.clone()
+}
+
 /// The error, or empty.
 fn put_error(root: str, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } {
-    let _id = put(root, path, "ada") catch { e => return error_name(e) }
+    let _id = put_one(root, path) catch { e => return error_name(e) }
     ""
 }
 
 /// Where it is again, or the error.
-fn back(root: str, id: str) -> str needs { std.sys.Fs, sql.Db } { restore(root, id) catch { e => return error_name(e) } }
+fn back(root: str, id: str) -> str needs { std.sys.Fs, sql.Db } {
+    let moved = restore(root, [id.clone()])
+    if moved[0].error is .Some(e) { return error_name(e) }
+    moved[0].path.clone()
+}
 
 test "what is deleted goes to the trash, and comes back as it was" {
     provide { Fresh } {
         with_root { root =>
-            let film = put(root, "/film", "ada")?
-            let shows = put(root, "/shows", "ada")?
+            let film = put_one(root, "/film")?
+            let shows = put_one(root, "/shows")?
             assert !std.sys.Fs.exists("$root/film")?
             assert !std.sys.Fs.exists("$root/shows")?
             let trashed = list(0, 10)?
@@ -62,9 +73,9 @@ test "what is deleted goes to the trash, and comes back as it was" {
 test "the trash has as many of one name as were deleted" {
     provide { Fresh } {
         with_root { root =>
-            let first = put(root, "/film", "ada")?
+            let first = put_one(root, "/film")?
             std.sys.write_text("$root/film", "another")?
-            let second = put(root, "/film", "ada")?
+            let second = put_one(root, "/film")?
             assert list(0, 10)?.total == 2
             assert list(1, 10)?.items[0].id == first
             assert list(0, 1)?.items[0].id == second
@@ -85,11 +96,11 @@ test "the trash has as many of one name as were deleted" {
 test "what comes back gets its folders back too" {
     provide { Fresh } {
         with_root { root =>
-            let id = put(root, "/shows/one/a", "ada")?
+            let id = put_one(root, "/shows/one/a")?
             std.sys.Fs.remove_tree("$root/shows")?
             assert back(root, id) == "/shows/one/a"
             assert std.sys.Fs.read_text("$root/shows/one/a")? == "a"
-            let again = put(root, "/shows/one/a", "ada")?
+            let again = put_one(root, "/shows/one/a")?
             std.sys.Fs.remove_tree("$root/shows")?
             std.sys.write_text("$root/shows", "a file")?
             assert back(root, again) == "NotFolder"
@@ -101,7 +112,7 @@ test "what comes back gets its folders back too" {
 test "a link goes to the trash without what it leads to" {
     provide { Fresh } {
         with_root { root =>
-            let id = put(root, "/out", "ada")?
+            let id = put_one(root, "/out")?
             assert list(0, 10)?.items[0].kind == "link"
             assert std.sys.Fs.read_text("$root/../other/keep")? == "keep"
             assert back(root, id) == "/out"
@@ -116,7 +127,7 @@ test "what can't be deleted stays, and isn't in the list" {
             assert put_error(root, "/") == "Bad"
             assert put_error(root, "/none") == "NotFound"
             assert put_error(root, "/out/keep") == "Outside"
-            let _id = put(root, "/film", "ada")?
+            let _id = put_one(root, "/film")?
             assert put_error(root, "/.files-trash") == "NotFound"
             provide { Stuck } { assert put_error(root, "/shows") == "OtherDisk" }
             assert std.sys.Fs.exists("$root/shows/one/a")?
@@ -148,7 +159,7 @@ test "a trash that leads somewhere else isn't used" {
 test "only what is in the list comes back" {
     provide { Fresh } {
         with_root { root =>
-            let id = put(root, "/film", "ada")?
+            let id = put_one(root, "/film")?
             for other in ["", "..", "../shows", "$id/film", "none"] { assert back(root, other) == "NotFound" }
             // Somebody emptied it by hand.
             std.sys.Fs.remove_tree("$root/.files-trash/$id")?
@@ -161,12 +172,65 @@ test "only what is in the list comes back" {
 test "the list stays when the whole trash is away" {
     provide { Fresh } {
         with_root { root =>
-            let id = put(root, "/film", "ada")?
+            let id = put_one(root, "/film")?
             std.sys.Fs.rename("$root/.files-trash", "$root/away")?
             assert back(root, id) == "NotFound"
             assert list(0, 10)?.total == 1
             std.sys.Fs.rename("$root/away", "$root/.files-trash")?
             assert back(root, id) == "/film"
+        }?
+    }
+}
+
+/// A database that can take `most` statements, and no transactions, like the one that the workers have.
+layer Few(most: u64): sql.Db needs { sql.Db } {
+    let count: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if std.sync.Shared.with_mutex(count, { mut n => { n += 1; n } }) > most { fail .Busy }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail .Usage }
+    ..
+}
+
+test "many at once take few statements, and one that fails doesn't stop the others" {
+    provide { Fresh } {
+        with_root { root =>
+            let paths: Vec<str> = []
+            for i in 0u64..98 {
+                std.sys.write_text("$root/$i", "$i")?
+                paths.push("/$i")
+            }
+            paths.push("/none")
+            paths.push("/shows")
+            let ids: Vec<str> = []
+            provide { Few(2) } {
+                let moved = put(root, paths, "ada")
+                assert moved.len() == 100
+                for i in 0u64..100 {
+                    assert moved[i].path == paths[i]
+                    assert moved[i].error.is_some() == (i == 98)
+                    if moved[i].error.is_none() { ids.push(moved[i].id.clone()) }
+                }
+            }
+            assert list(0, 0)?.total == 99
+            assert !std.sys.Fs.exists("$root/97")?
+            provide { Few(2) } {
+                for one in restore(root, ids) { assert one.error.is_none() }
+            }
+            assert std.sys.Fs.read_text("$root/97")? == "97"
+            assert list(0, 0)?.total == 0
+        }?
+    }
+}
+
+test "nothing is deleted when it can't be written down" {
+    provide { Fresh } {
+        with_root { root =>
+            provide { Few(0) } { assert put_error(root, "/film") == "Failed" }
+            assert std.sys.Fs.exists("$root/film")?
+            assert std.sys.Fs.list("$root/.files-trash")?.is_empty()
         }?
     }
 }

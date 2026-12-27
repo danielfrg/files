@@ -28,7 +28,8 @@ export function trashed({ done, failed }: Outcome): void {
 /** Takes these out of the trash. `names` are for those that stay in it. */
 export async function putBack(ids: string[], names = new Map<string, string>()): Promise<void> {
   const { done, failed } = await restore(ids);
-  announce({ folders: [...new Set(done.map((one) => parent(one.path)))], trash: true });
+  const paths = done.map((one) => one.path);
+  announce({ folders: [...new Set(paths.map(parent))], paths, trash: true });
   const [first] = failed;
   if (first) toast.error(`${what(failed.map((one) => names.get(one.id) ?? "1 item"))} not restored`, { description: first.detail });
 }

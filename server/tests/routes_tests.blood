@@ -59,18 +59,23 @@ layer TestFiles: files.services.Files {
 
 /// Has one film in it. `/gone` and `bad` go wrong.
 layer TestTrash: files.services.Trash {
-    fn put(path: str, username: str) -> str fails { files.paths.Error } {
-        if path == "/gone" { fail .NotFound }
-        "$username$path"
+    fn put(paths: [str], username: str) -> Vec<files.trash.Moved> {
+        let moved: Vec<files.trash.Moved> = []
+        for path in paths {
+            let is_gone = path == "/gone"
+            moved.push(files.trash.Moved { id: if is_gone { "" } else { "$username$path" }, path: path.clone(), error: if is_gone { .Some(.NotFound) } else { .None } })
+        }
+        moved
     }
     fn list(offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
         if offset == 9 { fail .Failed }
         let item = files.trash.Item { id: "$offset $limit", name: "film", path: "/shows/film", kind: "file", size: 4, deleted: 5, username: "ada" }
         files.trash.Trashed { items: [item], total: 1 }
     }
-    fn restore(id: str) -> str fails { files.paths.Error } {
-        if id == "bad" { fail .Exists }
-        "/$id"
+    fn restore(ids: [str]) -> Vec<files.trash.Moved> {
+        let moved: Vec<files.trash.Moved> = []
+        for id in ids { moved.push(files.trash.Moved { id: id.clone(), path: "/$id", error: if id == "bad" { .Some(.Exists) } else { .None } }) }
+        moved
     }
 }
 
@@ -288,7 +293,7 @@ test "deleting and restoring say what went well and what didn't" {
         assert body_of(put) == r#"{"done":[{"id":"ada/a","path":"/a"},{"id":"ada/b","path":"/b"}],"failed":[{"id":"","path":"/gone","code":"not_found","detail":"It isn't there"}]}"#
         let back = http.call(.Post, "/api/trash/restore", "$SESSION$JSON", r#"{"ids":["a","bad"]}"#)
         assert back.status == 200
-        assert body_of(back) == r#"{"done":[{"id":"a","path":"/a"}],"failed":[{"id":"bad","path":"","code":"exists","detail":"There is already something with this name"}]}"#
+        assert body_of(back) == r#"{"done":[{"id":"a","path":"/a"}],"failed":[{"id":"bad","path":"/bad","code":"exists","detail":"There is already something with this name"}]}"#
     }
 }
 

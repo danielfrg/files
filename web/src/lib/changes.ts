@@ -5,8 +5,8 @@ export type Change = {
   folders: string[];
   /** This has another path now. */
   moved?: { from: string; to: string };
-  /** These aren't there any more. */
-  gone?: string[];
+  /** These went away or came back, with all that is in them. */
+  paths?: string[];
   /** Something went to the trash, or came back. */
   trash?: boolean;
 };

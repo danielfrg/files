@@ -24,32 +24,73 @@ pub struct Trashed {
     total: i64,
 }
 
-/// Moves what is at `path` to the trash, and returns its id there.
-pub fn put(root: str, path: str, username: str) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
+/// What became of one of the things that should go to the trash, or come back.
+pub struct Moved {
+    /// Empty when it didn't get to the trash.
+    id: str,
+    path: str,
+    error: Option<files.paths.Error>,
+}
+
+/// Moves what is at `paths` to the trash. Says for each, in the same order, how it went.
+pub fn put(root: str, paths: [str], username: str) -> Vec<Moved>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } {
+    let items: Vec<Item> = []
+    let moved: Vec<Moved> = []
+    for path in paths {
+        match try prepare(root, path, username) {
+            .Ok(item) => {
+                moved.push(Moved { id: item.id.clone(), path: path.clone(), error: .None })
+                items.push(item)
+            }
+            .Err(e) => moved.push(Moved { id: "", path: path.clone(), error: .Some(e) }),
+        }
+    }
+    // First all the rows: something in the trash that nobody knows of would be lost. In one statement, because each
+    // is written to the disk before the next.
+    let is_known = (try add(items)) is .Ok(_)
+    let forgotten: Vec<str> = []
+    let next = 0u64
+    for i in 0..moved.len() {
+        if moved[i].error.is_some() { continue }
+        let item = items[next].clone()
+        next += 1
+        let result = try {
+            if !is_known { fail files.paths.Error.Failed }
+            take(root, item)?
+        }
+        if result is .Err(e) {
+            forgotten.push(item.id.clone())
+            moved[i].id = ""
+            moved[i].error = .Some(e)
+            if (try open_trash(root)) is .Ok(trash) { std.sys.Fs.remove("$trash/${item.id}") ?? () }
+        }
+    }
+    forget(forgotten)
+    moved
+}
+
+/// Looks at what is at `path`, and makes a place for it in the trash.
+fn prepare(root: str, path: str, username: str) -> Item
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { files.paths.Error } {
     let path = files.paths.clean(path)?
     let (folder, name) = files.paths.split(path)?
     if files.paths.is_trash(root, folder, name)? { fail .NotFound }
+    let stat = files.paths.in_folder(root, folder) { place =>
+        std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) }
+    }?
+    let trash = open_trash(root)?
+    let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Failed })
+    std.sys.Fs.create_dir_mode("$trash/$id", 0o700) catch { e => fail files.paths.from_io(e) }
+    let size = if stat.kind is .File { stat.len.to_i64() } else { 0 }
+    Item { id, name, path, kind: word(stat.kind), size, deleted: std.sys.Clock.wall().ns / 1_000_000, username: username.clone() }
+}
+
+fn take(root: str, item: Item) needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(item.path)?
+    let trash = open_trash(root)?
     files.paths.in_folder(root, folder) { place =>
-        let from = "$place/$name"
-        let stat = std.sys.Fs.stat(from) catch { e => fail files.paths.from_io(e) }
-        let trash = open_trash(root)?
-        let id = new_id()?
-        std.sys.Fs.create_dir_mode("$trash/$id", 0o700) catch { e => fail files.paths.from_io(e) }
-        // First the row: something in the trash that nobody knows of would be lost.
-        let moved = try {
-            add(Item {
-                id: id.clone(), name: name.clone(), path: path.clone(), kind: word(stat.kind),
-                size: if stat.kind is .File { stat.len.to_i64() } else { 0 }, deleted: now_ms(), username: username.clone(),
-            })?
-            std.sys.Fs.rename(from, "$trash/$id/$name") catch { e => fail files.paths.from_io(e) }
-        }
-        if moved is .Err(e) {
-            forget(id)
-            std.sys.Fs.remove("$trash/$id") ?? ()
-            fail e
-        }
-        id
+        std.sys.Fs.rename("$place/$name", "$trash/${item.id}/$name") catch { e => fail files.paths.from_io(e) }
     }?
 }
 
@@ -65,28 +106,52 @@ pub fn list(offset: u64, limit: u64) -> Trashed needs { sql.Db } fails { files.p
     Trashed { items, total }
 }
 
-/// Puts it back where it was, and returns that path. Folders that are gone are made again.
-pub fn restore(root: str, id: str) -> str needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
-    let found = sql"""
-        SELECT id, name, path, kind, size, deleted_at AS deleted, username FROM trash WHERE id = $id
-    """.query_as<Item>() catch { _ => fail .Failed }
-    if found.is_empty() { fail .NotFound }
-    let item = found[0].clone()
+/// Puts what has these ids back where it was. Says for each, in the same order, how it went.
+pub fn restore(root: str, ids: [str]) -> Vec<Moved> needs { std.sys.Fs, sql.Db } {
+    let query = sql.begin(ids.len(), 0)
+    query.lit("SELECT id, name, path, kind, size, deleted_at AS deleted, username FROM trash WHERE id IN (")
+    query.push_query(all_of(ids))
+    query.lit(")")
+    let rows = try query.finish().query_as<Item>()
+    let items: Map<str, Item> = Map.new()
+    let is_known = rows is .Ok(_)
+    if rows is .Ok(all) { for item in all { items.insert(item.id.clone(), item.clone()) } }
+    let moved: Vec<Moved> = []
+    let forgotten: Vec<str> = []
+    for id in ids {
+        let found: Option<Item> = try items.get(id)
+        let .Some(item) = found else {
+            moved.push(Moved { id: id.clone(), path: "", error: .Some(if is_known { .NotFound } else { .Failed }) })
+            continue
+        }
+        match try put_back(root, item) {
+            .Ok(is_there) => {
+                forgotten.push(id.clone())
+                moved.push(Moved { id: id.clone(), path: item.path.clone(), error: if is_there { .None } else { .Some(.NotFound) } })
+            }
+            .Err(e) => moved.push(Moved { id: id.clone(), path: item.path.clone(), error: .Some(e) }),
+        }
+    }
+    forget(forgotten)
+    moved
+}
+
+/// Puts it back where it was. Folders that are gone are made again. `false` when it is gone for good.
+fn put_back(root: str, item: Item) -> bool needs { std.sys.Fs } fails { files.paths.Error } {
     let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
     let trash = files.paths.join(top, files.paths.TRASH)
     let from = "$trash/${item.id}/${item.name}"
     let is_there = std.sys.Fs.exists(from) catch { e => fail files.paths.from_io(e) }
     if !is_there {
-        // Gone for good, unless all of the trash is away, like when the disk isn't there.
-        if std.sys.Fs.exists(trash) ?? false { forget(item.id) }
+        // Not for good when all of the trash is away, like when the disk isn't there.
+        if std.sys.Fs.exists(trash) ?? false { return false }
         fail .NotFound
     }
     let (folder, name) = files.paths.split(item.path)?
     make_folders(root, folder)?
     files.paths.in_folder(root, folder) { place => files.changes.move_entry(from, "$place/$name")? }?
-    forget(item.id)
     std.sys.Fs.remove("$trash/${item.id}") ?? ()
-    item.path.clone()
+    true
 }
 
 /// Makes the folder `path`, and those above it, where they aren't there.
@@ -113,22 +178,32 @@ fn open_trash(root: str) -> str needs { std.sys.Fs } fails { files.paths.Error }
     trash
 }
 
-fn add(item: Item) needs { sql.Db } fails { files.paths.Error } {
-    let _ = sql"""
-        INSERT INTO trash (id, name, path, kind, size, deleted_at, username)
-        VALUES (${item.id}, ${item.name}, ${item.path}, ${item.kind}, ${item.size}, ${item.deleted}, ${item.username})
-    """.exec() catch { _ => fail .Failed }
+fn add(items: [Item]) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.insert_many("trash", ["id", "name", "path", "kind", "size", "deleted_at", "username"], items) { item, mut row =>
+        row.push(item.id.to_val()?)
+        row.push(item.name.to_val()?)
+        row.push(item.path.to_val()?)
+        row.push(item.kind.to_val()?)
+        row.push(item.size.to_val()?)
+        row.push(item.deleted.to_val()?)
+        row.push(item.username.to_val()?)
+    }?
 }
 
-fn forget(id: str) needs { sql.Db } {
-    // One that stays in the list is taken out when somebody wants it back.
-    let _ = sql"DELETE FROM trash WHERE id = $id".exec() ?? 0
+/// Takes these out of the list. One that stays because of a problem is taken out when somebody wants it back.
+fn forget(ids: [str]) needs { sql.Db } {
+    if ids.is_empty() { return }
+    let query = sql.begin(ids.len(), 0)
+    query.lit("DELETE FROM trash WHERE id IN (")
+    query.push_query(all_of(ids))
+    query.lit(")")
+    let _ = query.finish().exec() ?? 0
 }
 
-fn new_id() -> str needs { std.sys.Random } fails { files.paths.Error } {
-    std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Failed })
+fn all_of(ids: [str]) -> sql.Query {
+    let parts: Vec<sql.Query> = []
+    for id in ids { parts.push(sql.bind(id.clone())) }
+    sql.join_queries(parts, ", ")
 }
 
 fn word(kind: std.sys.FileKind) -> str { match kind { .Dir => "folder", .File => "file", .Symlink => "link", .Other => "other" } }
-
-fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }

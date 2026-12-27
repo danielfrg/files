@@ -26,18 +26,7 @@ pub fn put(req: http.Request, input: Paths) -> http.Response needs { files.servi
     if input.paths.len() > MAX_AT_ONCE { return too_many() }
     let me = files.handlers.permitted(req, .Read, "/") catch { e => return e.answer }
     for path in input.paths { let _me = files.handlers.permitted(req, .Write, path) catch { e => return e.answer } }
-    let done: Vec<Done> = []
-    let failed: Vec<Undone> = []
-    for path in input.paths {
-        match try files.services.Trash.put(path, me.username) {
-            .Ok(id) => done.push(Done { id, path: path.clone() }),
-            .Err(e) => {
-                let (_status, code, detail) = files.handlers.describe(e)
-                failed.push(Undone { id: "", path: path.clone(), code, detail })
-            }
-        }
-    }
-    http.Response.json(200, Outcome { done, failed })
+    outcome(files.services.Trash.put(input.paths, me.username))
 }
 
 pub fn show(req: http.Request, offset: Option<u64>, limit: Option<u64>) -> http.Response needs { files.services.Trash, files.services.Accounts } {
@@ -49,15 +38,18 @@ pub fn show(req: http.Request, offset: Option<u64>, limit: Option<u64>) -> http.
 pub fn restore(req: http.Request, input: Ids) -> http.Response needs { files.services.Trash, files.services.Accounts } {
     if input.ids.len() > MAX_AT_ONCE { return too_many() }
     let _me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    outcome(files.services.Trash.restore(input.ids))
+}
+
+fn outcome(moved: [files.trash.Moved]) -> http.Response {
     let done: Vec<Done> = []
     let failed: Vec<Undone> = []
-    for id in input.ids {
-        match try files.services.Trash.restore(id) {
-            .Ok(path) => done.push(Done { id: id.clone(), path }),
-            .Err(e) => {
-                let (_status, code, detail) = files.handlers.describe(e)
-                failed.push(Undone { id: id.clone(), path: "", code, detail })
-            }
+    for one in moved {
+        if one.error is .Some(e) {
+            let (_status, code, detail) = files.handlers.describe(e)
+            failed.push(Undone { id: one.id.clone(), path: one.path.clone(), code, detail })
+        } else {
+            done.push(Done { id: one.id.clone(), path: one.path.clone() })
         }
     }
     http.Response.json(200, Outcome { done, failed })

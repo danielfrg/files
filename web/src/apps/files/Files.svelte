@@ -123,7 +123,7 @@
       if (current(history) !== path) last = "";
       update({ ...view, history });
     }
-    if (what.folders.includes(path) || what.gone?.some((gone) => isIn(path, gone))) folder.refresh();
+    if (what.folders.includes(path) || what.paths?.some((one) => isIn(path, one))) folder.refresh();
     tree?.change(what);
   }
 
@@ -166,7 +166,7 @@
     try {
       const taken = await folder.take([...selection.chosen]);
       const outcome = await moveToTrash(taken.map((entry) => join(place, entry.name)));
-      announce({ folders: [place], gone: outcome.done.map((one) => one.path), trash: true });
+      announce({ folders: [place], paths: outcome.done.map((one) => one.path), trash: true });
       trashed(outcome);
     } catch (error) {
       failed("Nothing moved to the trash", error);
