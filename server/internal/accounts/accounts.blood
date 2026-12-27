@@ -1,0 +1,140 @@
+/// Who can log in, and who is logged in. In the database.
+namespace files.accounts
+
+const MIN_PASSWORD: u64 = 10
+const MAX_USERNAME: u64 = 64
+/// A session ends when it wasn't used for this long.
+pub const SESSION_SECONDS: u64 = 2_592_000
+const SESSION_MS: i64 = 2_592_000_000
+/// When a session was last used is only saved this often.
+const SEEN_MS: i64 = 3_600_000
+
+@derive(std.Json, Eq, Show)
+pub struct User {
+    id: i64,
+    username: str,
+    /// `admin`, or `member`.
+    role: str,
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    WrongLogin,
+    /// Too many wrong passwords. Another one can be tried in `seconds`.
+    TooMany { seconds: u64 },
+    Invalid { message: str },
+    /// The database can't be used.
+    Storage { message: str },
+}
+
+const MIGRATIONS: [sql.Migration; 1] = [
+    // `name_key` is the name in lowercase: two names can't differ only in that.
+    sql.Migration { version: 1, name: "accounts", up: """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            name_key TEXT NOT NULL UNIQUE,
+            password TEXT NOT NULL,
+            role TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE sessions (
+            token_hash TEXT NOT NULL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users (id),
+            created_at INTEGER NOT NULL,
+            seen_at INTEGER NOT NULL
+        );
+    """ },
+]
+
+/// Gets the database ready, and makes the first user, an admin. Once there is a user, `username` and
+/// `password` don't count.
+pub fn start(username: Option<str>, password: Option<str>)
+    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Error } {
+    sql.migrate(MIGRATIONS) catch { e => fail storage(e) }
+    let users = sql"SELECT count(*) FROM users".scalar<i64>() catch { e => fail storage(e) }
+    if users > 0 { return }
+    if username is .Some(name) && password is .Some(secret) { return add_user(name, secret, "admin")? }
+    fail .Invalid { message: "there are no users: set FILES_ADMIN_USERNAME and FILES_ADMIN_PASSWORD for the first one" }
+}
+
+fn add_user(username: str, password: str, role: str) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Error } {
+    let name = username.trim().clone()
+    if name.is_empty() || name.len() > MAX_USERNAME { fail .Invalid { message: "a username has 1 to $MAX_USERNAME characters" } }
+    if password.len() < MIN_PASSWORD { fail .Invalid { message: "a password has at least $MIN_PASSWORD characters" } }
+    let key = std.text.lower(name)
+    let hashed = hash_password(password)?
+    let now = now_ms()
+    let _ = sql"""
+        INSERT INTO users (username, name_key, password, role, created_at) VALUES ($name, $key, $hashed, $role, $now)
+    """.exec() catch { e => fail storage(e) }
+}
+
+@derive(sql.Row)
+struct Login { id: i64, password: str }
+
+/// Starts a session, and returns its token.
+pub fn log_in(username: str, password: str) -> str
+    needs { sql.Db, std.sys.Clock, std.sys.Random, Attempts } fails { Error } {
+    let key = std.text.lower(username.trim())
+    let seconds = Attempts.wait(key)
+    if seconds > 0 { fail .TooMany { seconds } }
+    let found = sql"SELECT id, password FROM users WHERE name_key = $key".query_as<Login>() catch { e => fail storage(e) }
+    if found.is_empty() {
+        // Takes as long as for a user there is, so that nobody can find out the names.
+        let _ = hash_password(password)?
+        Attempts.failed(key)
+        fail .WrongLogin
+    }
+    if !password_matches(password, found[0].password) {
+        Attempts.failed(key)
+        fail .WrongLogin
+    }
+    Attempts.succeeded(key)
+
+    let token = std.text.to_hex(random_bytes(32)?)
+    let hashed = hash_token(token)
+    let user = found[0].id
+    let now = now_ms()
+    let ended = now - SESSION_MS
+    let _ = sql"DELETE FROM sessions WHERE seen_at < $ended".exec() catch { e => fail storage(e) }
+    let _ = sql"INSERT INTO sessions (token_hash, user_id, created_at, seen_at) VALUES ($hashed, $user, $now, $now)".exec() catch { e => fail storage(e) }
+    token
+}
+
+@derive(sql.Row)
+struct Seen { id: i64, username: str, role: str, seen_at: i64 }
+
+/// Whose session this is, if it is one.
+pub fn user_of(token: str) -> Option<User> needs { sql.Db, std.sys.Clock } fails { Error } {
+    let hashed = hash_token(token)
+    let found = sql"""
+        SELECT users.id, users.username, users.role, sessions.seen_at FROM sessions
+        JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = $hashed
+    """.query_as<Seen>() catch { e => fail storage(e) }
+    if found.is_empty() { return .None }
+    let now = now_ms()
+    let unused = now - found[0].seen_at
+    if unused > SESSION_MS { return .None }
+    if unused > SEEN_MS {
+        let _ = sql"UPDATE sessions SET seen_at = $now WHERE token_hash = $hashed".exec() catch { e => fail storage(e) }
+    }
+    .Some(User { id: found[0].id, username: found[0].username.clone(), role: found[0].role.clone() })
+}
+
+pub fn log_out(token: str) needs { sql.Db } fails { Error } {
+    let hashed = hash_token(token)
+    let _ = sql"DELETE FROM sessions WHERE token_hash = $hashed".exec() catch { e => fail storage(e) }
+}
+
+/// Only this is saved, so nobody who reads the database can use the sessions in it.
+fn hash_token(token: str) -> str {
+    let hashed = std.crypto.sha256(std.bytes.of_str(token))
+    let bytes: Vec<u8> = []
+    for byte in hashed { bytes.push(byte) }
+    std.text.to_hex(bytes)
+}
+
+fn storage(error: sql.Error) -> Error { .Storage { message: "$error" } }
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }

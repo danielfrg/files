@@ -1,0 +1,119 @@
+namespace files.accounts
+
+const PASSWORD: str = "correct horse"
+
+bundle Fresh = { sql.sqlite.Memory, std.sys.Clock.Test, std.sys.Random.Live, Attempts.InMemory }
+
+/// The name of the error, without its details.
+fn name_of(error: Error) -> str {
+    match error { .WrongLogin => "WrongLogin", .TooMany { .. } => "TooMany", .Invalid { .. } => "Invalid", .Storage { .. } => "Storage" }
+}
+
+fn refusal(username: str, password: str) -> str
+    needs { sql.Db, std.sys.Clock, std.sys.Random, Attempts } {
+    let _token = log_in(username, password) catch { e => return name_of(e) }
+    ""
+}
+
+fn refused_start(username: Option<str>, password: Option<str>) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    start(username, password) catch { Error.Invalid { message } => return message.clone(), e => return name_of(e) }
+    ""
+}
+
+test "a hash matches only its password" {
+    provide { std.sys.Random.Live } {
+        let hashed = hash_password(PASSWORD)?
+        assert password_matches(PASSWORD, hashed)
+        assert !password_matches("correct horse ", hashed)
+        assert !password_matches("", hashed)
+        assert hashed.starts_with("$$argon2id$$v=19$$m=19456,t=2,p=1$$")
+        assert hash_password(PASSWORD)? != hashed
+        for broken in ["", "$$argon2id$$", "$$argon2id$$v=19$$m=19456,t=2,p=1$$zz$$zz", "plain"] { assert !password_matches(PASSWORD, broken) }
+    }
+}
+
+test "the first start makes an admin, and later ones ignore the settings" {
+    provide { Fresh } {
+        start(.Some("Ada"), .Some(PASSWORD))?
+        let user = user_of(log_in("Ada", PASSWORD)?)?
+        assert user == .Some(User { id: 1, username: "Ada", role: "admin" })
+        start(.Some("eve"), .Some("another password"))?
+        start(.None, .None)?
+        assert refusal("eve", "another password") == "WrongLogin"
+        assert refusal("Ada", PASSWORD) == ""
+    }
+}
+
+test "without a user it needs a good username and password to start" {
+    provide { Fresh } {
+        let missing = refused_start(.None, .None)
+        assert missing.contains("FILES_ADMIN_USERNAME") && missing.contains("FILES_ADMIN_PASSWORD")
+        assert refused_start(.Some("ada"), .None).contains("FILES_ADMIN_PASSWORD")
+        assert refused_start(.Some("ada"), .Some("123456789")).contains("10")
+        assert refused_start(.Some("  "), .Some(PASSWORD)).contains("username")
+        assert refused_start(.Some("ada"), .Some(PASSWORD)) == ""
+    }
+}
+
+test "a wrong password and an unknown name fail the same way" {
+    provide { Fresh } {
+        start(.Some("ada"), .Some(PASSWORD))?
+        assert refusal("ada", "wrong password") == "WrongLogin"
+        assert refusal("bob", PASSWORD) == "WrongLogin"
+        assert refusal("ada", "") == "WrongLogin"
+        assert refusal("ADA", PASSWORD) == ""
+    }
+}
+
+test "after 5 wrong passwords a name has to wait" {
+    provide { Fresh } {
+        start(.Some("ada"), .Some(PASSWORD))?
+        for _ in 0..5 { assert refusal("ada", "wrong password") == "WrongLogin" }
+        assert refusal("Ada", PASSWORD) == "TooMany"
+        assert refusal("bob", PASSWORD) == "WrongLogin"
+        std.sys.Clock.Test.advance(std.time.seconds(29))
+        assert refusal("ada", PASSWORD) == "TooMany"
+        std.sys.Clock.Test.advance(std.time.seconds(2))
+        assert refusal("ada", PASSWORD) == ""
+        // Logging in starts the count again.
+        assert refusal("ada", "wrong password") == "WrongLogin"
+        assert refusal("ada", PASSWORD) == ""
+    }
+}
+
+test "a session ends when it wasn't used for 30 days" {
+    provide { Fresh } {
+        start(.Some("ada"), .Some(PASSWORD))?
+        let token = log_in("ada", PASSWORD)?
+        std.sys.Clock.Test.advance(std.time.seconds(29 * 24 * 3600))
+        assert user_of(token)?.is_some()
+        std.sys.Clock.Test.advance(std.time.seconds(29 * 24 * 3600))
+        assert user_of(token)?.is_some()
+        std.sys.Clock.Test.advance(std.time.seconds(31 * 24 * 3600))
+        assert user_of(token)?.is_none()
+    }
+}
+
+test "logging out ends only that session" {
+    provide { Fresh } {
+        start(.Some("ada"), .Some(PASSWORD))?
+        let here = log_in("ada", PASSWORD)?
+        let there = log_in("ada", PASSWORD)?
+        assert here != there
+        log_out(here)?
+        assert user_of(here)?.is_none()
+        assert user_of(there)?.is_some()
+        assert user_of("")?.is_none()
+        assert user_of("nonsense")?.is_none()
+    }
+}
+
+test "the database doesn't have the token" {
+    provide { Fresh } {
+        start(.Some("ada"), .Some(PASSWORD))?
+        let token = log_in("ada", PASSWORD)?
+        assert token.len() == 64
+        assert sql"SELECT count(*) FROM sessions".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM sessions WHERE token_hash = $token".scalar<i64>()? == 0
+    }
+}
