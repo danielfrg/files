@@ -1,0 +1,12 @@
+/// Feature tests: requests go through the routes, without a network.
+namespace files.tests
+
+bundle TestApp = { files.routes.Web.Http.App, files.bootstrap.WebHandlers }
+
+test "the health check answers" {
+    provide { TestApp } {
+        let res = http.call(.Get, "/healthz")
+        assert res.status == 200
+        assert res.body == .Text("ok")
+    }
+}

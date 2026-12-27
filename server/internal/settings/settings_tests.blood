@@ -1,0 +1,31 @@
+namespace files.settings
+
+/// Why the settings are refused, or empty.
+fn refusal(vars: [(str, str)]) -> str {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars) ?? std.sys.EnvMap.empty()) } {
+        let _settings = load() catch { Invalid { message } => return message.clone() }
+        ""
+    }
+}
+
+test "the root is required" {
+    assert refusal([]).contains("FILES_ROOT")
+}
+
+test "a port outside 1 to 65535 is refused" {
+    for port in ["0", "65536", "-1", "web"] {
+        assert refusal([("FILES_ROOT", "/files"), ("FILES_PORT", port.clone())]).contains("FILES_PORT")
+    }
+    assert refusal([("FILES_ROOT", "/files"), ("FILES_PORT", "65535")]) == ""
+}
+
+test "only this computer can connect unless it is set" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("FILES_ROOT", "/files")])?) } { assert load()?.host == std.sys.Ipv4Addr.LOCALHOST }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("FILES_ROOT", "/files"), ("FILES_HOST", "0.0.0.0")])?) } { assert load()?.host != std.sys.Ipv4Addr.LOCALHOST }
+}
+
+test "the cookie is only marked secure when asked" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("FILES_ROOT", "/files")])?) } { assert !load()?.secure_cookie }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("FILES_ROOT", "/files"), ("FILES_SECURE_COOKIE", "true")])?) } { assert load()?.secure_cookie }
+    assert refusal([("FILES_ROOT", "/files"), ("FILES_SECURE_COOKIE", "yes")]).contains("FILES_SECURE_COOKIE")
+}

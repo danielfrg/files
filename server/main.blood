@@ -1,0 +1,11 @@
+namespace files
+
+/// Starts the app. Everything it is made of is put together in `bootstrap/`.
+pub fn main() fails { std.sys.IoError, http.RouteConflict, files.settings.Invalid } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let settings = files.settings.load()?
+        provide { http.Exchange.FromApp, files.routes.Web.Http.App, files.bootstrap.WebHandlers } {
+            files.bootstrap.run(settings)?
+        }
+    }
+}

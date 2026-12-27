@@ -1,0 +1,63 @@
+namespace files.settings
+
+const DEFAULT_PORT: u16 = 8091
+
+/// What can be set from outside, with environment variables.
+pub struct Settings {
+    /// `FILES_HOST`: the address to listen on. `0.0.0.0` lets other computers in.
+    host: std.sys.Ipv4Addr,
+    /// `FILES_PORT`
+    port: u16,
+    /// `FILES_WEB`: the folder with the built web client.
+    web: str,
+    /// `FILES_VITE`: the address of Vite's dev server, to use it instead of the built web client.
+    vite: Option<str>,
+    /// `FILES_ROOT`: the folder people browse. Nothing outside it can be reached.
+    root: str,
+    /// `FILES_DATABASE`: the file with the users and sessions.
+    database: str,
+    /// `FILES_ADMIN_USERNAME` and `FILES_ADMIN_PASSWORD`: the first user. Ignored once there is one.
+    admin_username: Option<str>,
+    admin_password: Option<str>,
+    /// `FILES_SECURE_COOKIE`: `true` behind HTTPS, so that browsers never send the cookie without it.
+    secure_cookie: bool,
+}
+
+/// Something is set to a value that can't be used.
+@derive(Eq, Show)
+pub struct Invalid { message: str }
+
+pub fn load() -> Settings needs { std.sys.Env } fails { Invalid } {
+    Settings {
+        host: load_host()?,
+        port: load_port()?,
+        web: std.sys.Env.var("FILES_WEB") ?? "../web/dist",
+        vite: std.sys.Env.var("FILES_VITE"),
+        root: std.sys.Env.var("FILES_ROOT") ?? fail Invalid { message: "FILES_ROOT must be the folder to browse" },
+        database: std.sys.Env.var("FILES_DATABASE") ?? "../data/files.db",
+        admin_username: std.sys.Env.var("FILES_ADMIN_USERNAME"),
+        admin_password: std.sys.Env.var("FILES_ADMIN_PASSWORD"),
+        secure_cookie: load_secure_cookie()?,
+    }
+}
+
+/// Only this computer unless it is set.
+fn load_host() -> std.sys.Ipv4Addr needs { std.sys.Env } fails { Invalid } {
+    let .Some(text) = std.sys.Env.var("FILES_HOST") else { return std.sys.Ipv4Addr.LOCALHOST }
+    std.sys.Ipv4Addr.parse(text) ?? fail Invalid { message: "FILES_HOST is not an address like 0.0.0.0: $text" }
+}
+
+fn load_port() -> u16 needs { std.sys.Env } fails { Invalid } {
+    let .Some(text) = std.sys.Env.var("FILES_PORT") else { return DEFAULT_PORT }
+    let port = std.num.parse_u64(text) ?? 0
+    if port == 0 || port > 65535 { fail Invalid { message: "FILES_PORT is not a port: $text" } }
+    port.to_u16()
+}
+
+fn load_secure_cookie() -> bool needs { std.sys.Env } fails { Invalid } {
+    match std.sys.Env.var("FILES_SECURE_COOKIE") ?? "false" {
+        "true" => true,
+        "false" => false,
+        text => fail Invalid { message: "FILES_SECURE_COOKIE is not true or false: $text" },
+    }
+}

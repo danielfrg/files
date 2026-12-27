@@ -1,0 +1,10 @@
+# Only what the image is built from.
+*
+!server
+!web
+server/files
+web/dist
+**/.blood
+**/node_modules
+**/.env
+**/.DS_Store

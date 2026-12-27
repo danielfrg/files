@@ -1,0 +1,8 @@
+namespace files.routes
+
+/// What a browser asks for: the pages and the web client's files.
+@derive(http.Api)
+pub service Web {
+    @http.get(path: "/healthz")
+    fn health() -> str
+}
