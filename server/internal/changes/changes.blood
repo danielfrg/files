@@ -1,0 +1,63 @@
+/// New folders and new names. Nothing here ever replaces something that is there.
+namespace files.changes
+
+/// Makes the folder `path`, and returns its path.
+pub fn create_folder(root: str, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(path)?
+    check_new_name(root, folder, name)?
+    files.paths.in_folder(root, folder) { place =>
+        std.sys.Fs.create_dir("$place/$name") catch { e => fail files.paths.from_io(e) }
+    }?
+    files.paths.join(folder, name)
+}
+
+/// Calls what is at `path` `name`, and returns its new path. A link gets the name, not what it leads to.
+pub fn rename(root: str, path: str, name: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, old) = files.paths.split(path)?
+    if files.paths.is_trash(root, folder, old)? { fail .NotFound }
+    check_new_name(root, folder, name)?
+    files.paths.in_folder(root, folder) { place => move_entry("$place/$old", "$place/$name")? }?
+    files.paths.join(folder, name)
+}
+
+fn check_new_name(root: str, folder: str, name: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    files.paths.check_name(name)?
+    if files.paths.is_trash(root, folder, name)? { fail .BadName }
+}
+
+/// Moves `from` to `to`, on the same disk. Both are real paths. Fails when there is something at `to`.
+pub fn move_entry(from: str, to: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    let stat = std.sys.Fs.stat(from) catch { e => fail files.paths.from_io(e) }
+    if from == to { return }
+    if stat.kind is .Dir { return rename_free(from, to, stat)? }
+    // Renaming replaces what is there, and a second name doesn't. So a file gets that first, and then loses the old one.
+    let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))
+    match linked {
+        .Ok(_) => {}
+        .Err(e) => {
+            // Not every disk has second names, and not everyone may give them.
+            let is_impossible = e.kind is .NotPermitted || files.paths.from_io(e) == .Failed
+            if is_impossible || e.kind is .Exists { return rename_free(from, to, stat)? }
+            fail files.paths.from_io(e)
+        }
+    }
+    std.sys.Fs.remove(from) catch {
+        e => {
+            std.sys.Fs.remove(to) ?? ()
+            fail files.paths.from_io(e)
+        }
+    }
+}
+
+/// Renames when nothing is at `to`, or only the same thing on a disk that doesn't tell `a` from `A`.
+fn rename_free(from: str, to: str, stat: std.sys.Stat) needs { std.sys.Fs } fails { files.paths.Error } {
+    let is_taken = std.sys.Fs.exists(to) catch { e => fail files.paths.from_io(e) }
+    if is_taken {
+        if std.text.lower(from) != std.text.lower(to) { fail .Exists }
+        let other = std.sys.Fs.stat(to) catch { e => fail files.paths.from_io(e) }
+        // A file with two names isn't moved by renaming one to the other.
+        let has_two_names = !(stat.kind is .Dir) && stat.nlink > 1
+        if stat.file_id().is_none() || other.file_id() != stat.file_id() || has_two_names { fail .Exists }
+    }
+    std.sys.Fs.rename(from, to) catch { e => fail files.paths.from_io(e) }
+}

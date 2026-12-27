@@ -42,6 +42,19 @@ layer TestFiles: files.services.Files {
         let entry = files.folders.Entry { name, kind: "file", size: 5, modified: 7, openable: true }
         files.folders.Listing { path: query.path.clone(), entries: [entry], total: 1 }
     }
+    fn create_folder(path: str) -> str fails { files.paths.Error } {
+        if path == "/taken" { fail .Exists }
+        path.clone()
+    }
+    fn rename(path: str, name: str) -> str fails { files.paths.Error } {
+        match name {
+            "taken" => fail .Exists,
+            "a/b" => fail .BadName,
+            "read" => fail .ReadOnly,
+            _ => {}
+        }
+        "$path>$name"
+    }
 }
 
 layer TestCookies: files.services.CookieRules { fn secure() -> bool { true } }
@@ -209,5 +222,40 @@ test "a member sees no folders yet" {
         let res = http.call(.Get, "/api/folders?path=/", MEMBER)
         assert res.status == 403
         assert body_of(res).contains(r#""code":"not_yours""#)
+    }
+}
+
+/// What changes files, with something to ask for.
+const CHANGES: [(str, str); 2] = [("/api/folders", r#"{"path":"/new"}"#), ("/api/rename", r#"{"path":"/film","name":"b"}"#)]
+
+test "a folder can be made, and things can get another name" {
+    provide { TestApp } {
+        let made = http.call(.Post, "/api/folders", "$SESSION$JSON", r#"{"path":"/new"}"#)
+        assert made.status == 201
+        assert body_of(made) == r#"{"path":"/new"}"#
+        let taken = http.call(.Post, "/api/folders", "$SESSION$JSON", r#"{"path":"/taken"}"#)
+        assert taken.status == 409
+        assert body_of(taken).contains(r#""code":"exists""#)
+        let renamed = http.call(.Post, "/api/rename", "$SESSION$JSON", r#"{"path":"/film","name":"b"}"#)
+        assert renamed.status == 200
+        assert body_of(renamed) == r#"{"path":"/film>b"}"#
+        for (name, status, code) in [("taken", 409u16, "exists"), ("a/b", 422, "bad_name"), ("read", 403, "read_only")] {
+            let res = http.call(.Post, "/api/rename", "$SESSION$JSON", "{\"path\":\"/film\",\"name\":\"$name\"}")
+            assert res.status == status
+            assert body_of(res).contains("\"code\":\"$code\"")
+        }
+        assert http.call(.Post, "/api/rename", "$SESSION$JSON", "{}").status == 422
+    }
+}
+
+test "only those who may can change files, and only from this app" {
+    provide { TestApp } {
+        for (path, body) in CHANGES {
+            assert http.call(.Post, path, JSON, body).status == 401
+            assert http.call(.Post, path, "$MEMBER$JSON", body).status == 403
+            let foreign = "Host: files.example.com\r\nOrigin: https://example.com\r\n"
+            assert http.call(.Post, path, "$SESSION$JSON$foreign", body).status == 403
+            assert http.call(.Post, path, "$SESSION$JSON", body).status < 300
+        }
     }
 }

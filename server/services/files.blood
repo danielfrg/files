@@ -3,6 +3,8 @@ namespace files.services
 /// The files people browse.
 pub shareable service Files {
     fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error }
+    fn create_folder(path: str) -> str fails { files.paths.Error }
+    fn rename(path: str, name: str) -> str fails { files.paths.Error }
 }
 
 /// The files in the folder `root`.
@@ -10,4 +12,6 @@ pub layer Files.In(root: str): Files needs { std.sys.Fs } {
     fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
         files.folders.list(root, query)?
     }
+    fn create_folder(path: str) -> str fails { files.paths.Error } { files.changes.create_folder(root, path)? }
+    fn rename(path: str, name: str) -> str fails { files.paths.Error } { files.changes.rename(root, path, name)? }
 }

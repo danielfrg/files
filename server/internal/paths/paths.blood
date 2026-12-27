@@ -93,6 +93,13 @@ pub fn in_folder<R>(root: str, path: str, f: |str| -> R from { f } fails E) -> R
     f(way)?
 }
 
+/// Whether what is called `name` in `folder` is the trash. A folder can have more than one path.
+pub fn is_trash(root: str, folder: str, name: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let place = real(root, folder)?
+    let top = std.sys.Fs.resolve(root) catch { e => fail from_io(e) }
+    !is_open(top, join(place, name))
+}
+
 /// Whether people can get to `place`: it is in the root, and not in the trash.
 pub fn is_open(top: str, place: str) -> bool {
     if !is_inside(top, place) { return false }

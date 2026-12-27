@@ -1,0 +1,128 @@
+namespace files.changes
+
+/// Runs `f` with a new folder. In it: `film` (a file with "film"), `shows/one`, `empty`, and links `out` to a folder
+/// next to it, `way` to `shows` and `broken` to nothing.
+fn with_root(f: |str| -> () from { f } fails E) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("changes")?
+    defer dir.close_quiet()
+    let root = "${dir.path()}/root"
+    std.sys.Fs.make_dir_all("$root/shows/one")?
+    std.sys.Fs.make_dir_all("$root/empty")?
+    std.sys.Fs.create_dir("${dir.path()}/other")?
+    std.sys.write_text("$root/film", "film")?
+    std.sys.Fs.symlink("../other", "$root/out")?
+    std.sys.Fs.symlink("shows", "$root/way")?
+    std.sys.Fs.symlink("nothing", "$root/broken")?
+    f(root)?
+}
+
+/// The new path, or the error.
+fn made(root: str, path: str) -> str needs { std.sys.Fs } { create_folder(root, path) catch { e => return word(e) } }
+fn renamed(root: str, path: str, name: str) -> str needs { std.sys.Fs } { rename(root, path, name) catch { e => return word(e) } }
+fn word(e: files.paths.Error) -> str { "$e".replace("Error.", "") }
+
+test "a new folder is made where asked" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            assert made(root, "/new") == "/new"
+            assert made(root, "/shows/ñ #1%?/") == "/shows/ñ #1%?"
+            assert std.sys.Fs.stat("$root/shows/ñ #1%?")?.kind is .Dir
+            assert made(root, "/way/two") == "/way/two"
+            assert std.sys.Fs.exists("$root/shows/two")?
+        }?
+    }
+}
+
+test "a new folder never takes a name that is used" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            for path in ["/film", "/shows", "/broken", "/out"] { assert made(root, path) == "Exists" }
+            assert made(root, "/none/new") == "NotFound"
+            assert made(root, "/film/new") == "NotFolder"
+            assert made(root, "/out/new") == "Outside"
+            assert made(root, "/") == "Bad"
+            assert made(root, "/a\nb") == "BadName"
+            for path in ["/.files-trash", "/.Files-Trash"] { assert made(root, path) == "BadName" }
+        }?
+    }
+}
+
+test "files, folders and links get another name" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            assert renamed(root, "/film", "film 2.mkv") == "/film 2.mkv"
+            assert std.sys.Fs.read_text("$root/film 2.mkv")? == "film"
+            assert !std.sys.Fs.exists("$root/film")?
+            assert renamed(root, "/shows", "series") == "/series"
+            assert renamed(root, "/series/one", "1") == "/series/1"
+            assert std.sys.Fs.exists("$root/series/1")?
+            // The link, and not what it leads to.
+            assert renamed(root, "/out", "outside") == "/outside"
+            assert std.sys.Fs.read_link("$root/outside")? == "../other"
+            assert renamed(root, "/broken", "still broken") == "/still broken"
+        }?
+    }
+}
+
+test "a new name never replaces anything" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            std.sys.write_text("$root/other", "other")?
+            for name in ["other", "shows", "empty", "broken", "way"] { assert renamed(root, "/film", name) == "Exists" }
+            for name in ["other", "empty", "broken"] { assert renamed(root, "/shows", name) == "Exists" }
+            assert std.sys.Fs.read_text("$root/other")? == "other"
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            assert std.sys.Fs.exists("$root/shows/one")?
+            assert std.sys.Fs.stat("$root/empty")?.kind is .Dir
+        }?
+    }
+}
+
+test "only the case of a name can change" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            assert renamed(root, "/film", "Film") == "/Film"
+            assert renamed(root, "/shows", "SHOWS") == "/SHOWS"
+            let names = ""
+            for entry in std.sys.Fs.list(root)? { names.push("${entry.name} ") }
+            assert names == "Film SHOWS broken empty out way "
+            assert renamed(root, "/Film", "Film") == "/Film"
+        }?
+    }
+}
+
+test "what can't get another name says why" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            std.sys.Fs.create_dir("$root/.files-trash")?
+            assert renamed(root, "/none", "a") == "NotFound"
+            assert renamed(root, "/", "a") == "Bad"
+            assert renamed(root, "/film", "a/b") == "BadName"
+            assert renamed(root, "/film", "..") == "BadName"
+            assert renamed(root, "/film", ".files-trash") == "BadName"
+            assert renamed(root, "/.files-trash", "mine") == "NotFound"
+            assert renamed(root, "/out/x", "a") == "Outside"
+        }?
+    }
+}
+
+/// A disk without hard links.
+layer NoLinks: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(_from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .NotPermitted, path: to.display_safe() }
+    }
+    ..
+}
+
+test "names change on disks without links too, and still replace nothing" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            provide { NoLinks } {
+                std.sys.write_text("$root/other", "other")?
+                assert renamed(root, "/film", "other") == "Exists"
+                assert renamed(root, "/film", "new") == "/new"
+                assert std.sys.Fs.read_text("$root/new")? == "film"
+            }
+        }?
+    }
+}

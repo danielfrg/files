@@ -28,6 +28,10 @@ pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.s
     fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
         files.handlers.api.folders.show(req, path, sort, order, offset, limit)
     }
+    fn create_folder(req: http.Request, input: files.handlers.api.changes.NewFolder) -> http.Response {
+        files.handlers.api.changes.create_folder(req, input)
+    }
+    fn rename(req: http.Request, input: files.handlers.api.changes.NewName) -> http.Response { files.handlers.api.changes.rename(req, input) }
 }
 
 /// Answers the `.Worker` routes on the pool, with the same app as the others.

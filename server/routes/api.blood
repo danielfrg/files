@@ -16,4 +16,14 @@ pub service Api {
     @http.get(path: "/folders", body_plan: .Worker)
     @http.request(req)
     fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response
+
+    /// Makes the folder `path`.
+    @http.post(path: "/folders", body_plan: .Worker, max_body: 65536)
+    @http.request(req)
+    fn create_folder(req: http.Request, input: files.handlers.api.changes.NewFolder) -> http.Response
+
+    /// Calls what is at `path` `name`.
+    @http.post(path: "/rename", body_plan: .Worker, max_body: 65536)
+    @http.request(req)
+    fn rename(req: http.Request, input: files.handlers.api.changes.NewName) -> http.Response
 }
