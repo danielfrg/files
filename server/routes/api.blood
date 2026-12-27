@@ -26,4 +26,19 @@ pub service Api {
     @http.post(path: "/rename", body_plan: .Worker, max_body: 65536)
     @http.request(req)
     fn rename(req: http.Request, input: files.handlers.api.changes.NewName) -> http.Response
+
+    /// Moves what is at `paths` to the trash, at most 100. The answer says which went well and which didn't.
+    @http.post(path: "/trash", body_plan: .Worker, max_body: 524288)
+    @http.request(req)
+    fn put_in_trash(req: http.Request, input: files.handlers.api.trash.Paths) -> http.Response
+
+    /// What is in the trash, the newest first: `offset` and `limit` for a part of it, at most 1000.
+    @http.get(path: "/trash", body_plan: .Worker)
+    @http.request(req)
+    fn trash(req: http.Request, offset: Option<u64>, limit: Option<u64>) -> http.Response
+
+    /// Puts what has these `ids` back where it was, at most 100. The answer is like when deleting.
+    @http.post(path: "/trash/restore", body_plan: .Worker, max_body: 65536)
+    @http.request(req)
+    fn restore(req: http.Request, input: files.handlers.api.trash.Ids) -> http.Response
 }

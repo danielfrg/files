@@ -1,0 +1,172 @@
+namespace files.trash
+
+bundle Fresh = { std.sys.Host, sql.sqlite.Memory }
+
+/// Runs `f` with a new folder and an empty database. In it: `film` (a file with "film"), `shows/one/a`, and
+/// `out`, a link to a folder next to it with `keep` in it.
+fn with_root(f: |str| -> () from { f } fails E)
+    needs { std.sys.Fs, std.sys.Env, sql.Db } fails { std.sys.IoError, sql.Error, E } {
+    sql.migrate(files.database.TABLES)?
+    let dir = std.r#test.TempDir.with_prefix("trash")?
+    defer dir.close_quiet()
+    let root = "${dir.path()}/root"
+    std.sys.Fs.make_dir_all("$root/shows/one")?
+    std.sys.Fs.create_dir("${dir.path()}/other")?
+    std.sys.write_text("${dir.path()}/other/keep", "keep")?
+    std.sys.write_text("$root/film", "film")?
+    std.sys.write_text("$root/shows/one/a", "a")?
+    std.sys.Fs.symlink("../other", "$root/out")?
+    f(root)?
+}
+
+fn error_name(e: files.paths.Error) -> str { "$e".replace("Error.", "") }
+
+/// The error, or empty.
+fn put_error(root: str, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } {
+    let _id = put(root, path, "ada") catch { e => return error_name(e) }
+    ""
+}
+
+/// Where it is again, or the error.
+fn back(root: str, id: str) -> str needs { std.sys.Fs, sql.Db } { restore(root, id) catch { e => return error_name(e) } }
+
+test "what is deleted goes to the trash, and comes back as it was" {
+    provide { Fresh } {
+        with_root { root =>
+            let film = put(root, "/film", "ada")?
+            let shows = put(root, "/shows", "ada")?
+            assert !std.sys.Fs.exists("$root/film")?
+            assert !std.sys.Fs.exists("$root/shows")?
+            let trashed = list(0, 10)?
+            assert trashed.total == 2
+            assert trashed.items.len() == 2
+            // The newest first.
+            assert trashed.items[0].id == shows
+            assert trashed.items[0].kind == "folder"
+            assert trashed.items[1].name == "film"
+            assert trashed.items[1].path == "/film"
+            assert trashed.items[1].kind == "file"
+            assert trashed.items[1].size == 4
+            assert trashed.items[1].username == "ada"
+            assert trashed.items[1].deleted > 0
+            assert back(root, film) == "/film"
+            assert back(root, shows) == "/shows"
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            assert std.sys.Fs.read_text("$root/shows/one/a")? == "a"
+            assert list(0, 10)?.total == 0
+            assert std.sys.Fs.list("$root/.files-trash")?.is_empty()
+        }?
+    }
+}
+
+test "the trash has as many of one name as were deleted" {
+    provide { Fresh } {
+        with_root { root =>
+            let first = put(root, "/film", "ada")?
+            std.sys.write_text("$root/film", "another")?
+            let second = put(root, "/film", "ada")?
+            assert list(0, 10)?.total == 2
+            assert list(1, 10)?.items[0].id == first
+            assert list(0, 1)?.items[0].id == second
+            assert list(0, 1)?.total == 2
+            assert back(root, first) == "/film"
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            // The name is used now, so the other one stays.
+            assert back(root, second) == "Exists"
+            assert std.sys.Fs.read_text("$root/film")? == "film"
+            assert list(0, 10)?.total == 1
+            std.sys.Fs.remove("$root/film")?
+            assert back(root, second) == "/film"
+            assert std.sys.Fs.read_text("$root/film")? == "another"
+        }?
+    }
+}
+
+test "what comes back gets its folders back too" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = put(root, "/shows/one/a", "ada")?
+            std.sys.Fs.remove_tree("$root/shows")?
+            assert back(root, id) == "/shows/one/a"
+            assert std.sys.Fs.read_text("$root/shows/one/a")? == "a"
+            let again = put(root, "/shows/one/a", "ada")?
+            std.sys.Fs.remove_tree("$root/shows")?
+            std.sys.write_text("$root/shows", "a file")?
+            assert back(root, again) == "NotFolder"
+            assert list(0, 10)?.total == 1
+        }?
+    }
+}
+
+test "a link goes to the trash without what it leads to" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = put(root, "/out", "ada")?
+            assert list(0, 10)?.items[0].kind == "link"
+            assert std.sys.Fs.read_text("$root/../other/keep")? == "keep"
+            assert back(root, id) == "/out"
+            assert std.sys.Fs.read_link("$root/out")? == "../other"
+        }?
+    }
+}
+
+test "what can't be deleted stays, and isn't in the list" {
+    provide { Fresh } {
+        with_root { root =>
+            assert put_error(root, "/") == "Bad"
+            assert put_error(root, "/none") == "NotFound"
+            assert put_error(root, "/out/keep") == "Outside"
+            let _id = put(root, "/film", "ada")?
+            assert put_error(root, "/.files-trash") == "NotFound"
+            provide { Stuck } { assert put_error(root, "/shows") == "OtherDisk" }
+            assert std.sys.Fs.exists("$root/shows/one/a")?
+            assert list(0, 10)?.total == 1
+            assert std.sys.Fs.list("$root/.files-trash")?.len() == 1
+        }?
+    }
+}
+
+/// `shows` is another disk.
+layer Stuck: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if from.ends_with("/shows") { fail std.sys.IoError { kind: .Other { code: std.os.EXDEV }, path: from.clone() } }
+        std.sys.Fs.rename(from, to)?
+    }
+    ..
+}
+
+test "a trash that leads somewhere else isn't used" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.Fs.symlink("../other", "$root/.files-trash")?
+            assert put_error(root, "/film") == "Failed"
+            assert std.sys.Fs.exists("$root/film")?
+        }?
+    }
+}
+
+test "only what is in the list comes back" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = put(root, "/film", "ada")?
+            for other in ["", "..", "../shows", "$id/film", "none"] { assert back(root, other) == "NotFound" }
+            // Somebody emptied it by hand.
+            std.sys.Fs.remove_tree("$root/.files-trash/$id")?
+            assert back(root, id) == "NotFound"
+            assert list(0, 10)?.total == 0
+        }?
+    }
+}
+
+test "the list stays when the whole trash is away" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = put(root, "/film", "ada")?
+            std.sys.Fs.rename("$root/.files-trash", "$root/away")?
+            assert back(root, id) == "NotFound"
+            assert list(0, 10)?.total == 1
+            std.sys.Fs.rename("$root/away", "$root/.files-trash")?
+            assert back(root, id) == "/film"
+        }?
+    }
+}

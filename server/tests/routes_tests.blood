@@ -57,6 +57,23 @@ layer TestFiles: files.services.Files {
     }
 }
 
+/// Has one film in it. `/gone` and `bad` go wrong.
+layer TestTrash: files.services.Trash {
+    fn put(path: str, username: str) -> str fails { files.paths.Error } {
+        if path == "/gone" { fail .NotFound }
+        "$username$path"
+    }
+    fn list(offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
+        if offset == 9 { fail .Failed }
+        let item = files.trash.Item { id: "$offset $limit", name: "film", path: "/shows/film", kind: "file", size: 4, deleted: 5, username: "ada" }
+        files.trash.Trashed { items: [item], total: 1 }
+    }
+    fn restore(id: str) -> str fails { files.paths.Error } {
+        if id == "bad" { fail .Exists }
+        "/$id"
+    }
+}
+
 layer TestCookies: files.services.CookieRules { fn secure() -> bool { true } }
 layer TestWeb: files.services.WebFiles { fn dir() -> str { "/web" } }
 
@@ -66,6 +83,7 @@ bundle TestApp = {
     TestCookies,
     TestAccounts,
     TestFiles,
+    TestTrash,
     TestWeb,
     TestAssets,
     std.sys.MemFs,
@@ -226,7 +244,10 @@ test "a member sees no folders yet" {
 }
 
 /// What changes files, with something to ask for.
-const CHANGES: [(str, str); 2] = [("/api/folders", r#"{"path":"/new"}"#), ("/api/rename", r#"{"path":"/film","name":"b"}"#)]
+const CHANGES: [(str, str); 4] = [
+    ("/api/trash", r#"{"paths":["/a"]}"#), ("/api/trash/restore", r#"{"ids":["a"]}"#),
+    ("/api/folders", r#"{"path":"/new"}"#), ("/api/rename", r#"{"path":"/film","name":"b"}"#),
+]
 
 test "a folder can be made, and things can get another name" {
     provide { TestApp } {
@@ -256,6 +277,42 @@ test "only those who may can change files, and only from this app" {
             let foreign = "Host: files.example.com\r\nOrigin: https://example.com\r\n"
             assert http.call(.Post, path, "$SESSION$JSON$foreign", body).status == 403
             assert http.call(.Post, path, "$SESSION$JSON", body).status < 300
+        }
+    }
+}
+
+test "deleting and restoring say what went well and what didn't" {
+    provide { TestApp } {
+        let put = http.call(.Post, "/api/trash", "$SESSION$JSON", r#"{"paths":["/a","/gone","/b"]}"#)
+        assert put.status == 200
+        assert body_of(put) == r#"{"done":[{"id":"ada/a","path":"/a"},{"id":"ada/b","path":"/b"}],"failed":[{"id":"","path":"/gone","code":"not_found","detail":"It isn't there"}]}"#
+        let back = http.call(.Post, "/api/trash/restore", "$SESSION$JSON", r#"{"ids":["a","bad"]}"#)
+        assert back.status == 200
+        assert body_of(back) == r#"{"done":[{"id":"a","path":"/a"}],"failed":[{"id":"bad","path":"","code":"exists","detail":"There is already something with this name"}]}"#
+    }
+}
+
+test "the trash is listed in parts" {
+    provide { TestApp } {
+        let res = http.call(.Get, "/api/trash?offset=2&limit=5000", SESSION)
+        assert res.status == 200
+        assert body_of(res) == r#"{"items":[{"id":"2 1000","name":"film","path":"/shows/film","kind":"file","size":4,"deleted":5,"username":"ada"}],"total":1}"#
+        assert res.header("Cache-Control") == .Some("no-store")
+        assert body_of(http.call(.Get, "/api/trash", SESSION)).contains(r#""id":"0 500""#)
+        assert http.call(.Get, "/api/trash?offset=9", SESSION).status == 500
+        assert http.call(.Get, "/api/trash", MEMBER).status == 403
+        assert http.call(.Get, "/api/trash").status == 401
+    }
+}
+
+test "at most 100 things go in one request" {
+    provide { TestApp } {
+        for (count, status) in [(100u64, 200u16), (101, 422), (0, 200)] {
+            let paths: Vec<str> = []
+            for i in 0..count { paths.push("\"/$i\"") }
+            let all = std.text.join(paths, ",")
+            assert http.call(.Post, "/api/trash", "$SESSION$JSON", "{\"paths\":[$all]}").status == status
+            assert http.call(.Post, "/api/trash/restore", "$SESSION$JSON", "{\"ids\":[$all]}").status == status
         }
     }
 }

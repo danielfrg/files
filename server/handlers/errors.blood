@@ -13,17 +13,23 @@ pub fn problem(status: u16, code: str, detail: str) -> http.Response {
 pub fn logged_out() -> http.Response { problem(401, "logged_out", "Log in first") }
 
 pub fn of_path(error: files.paths.Error) -> http.Response {
+    let (status, code, detail) = describe(error)
+    problem(status, code, detail)
+}
+
+/// The status, the code and the detail.
+pub fn describe(error: files.paths.Error) -> (u16, str, str) {
     match error {
-        .Bad => problem(422, "bad_path", "This isn't a path"),
+        .Bad => (422, "bad_path", "This isn't a path"),
         // The same for both, so that nobody learns what is outside.
-        .NotFound | .Outside => problem(404, "not_found", "It isn't there"),
-        .NotAllowed => problem(403, "not_allowed", "The server may not open it"),
-        .NotFolder => problem(422, "not_folder", "It isn't a folder"),
-        .Exists => problem(409, "exists", "There is already something with this name"),
-        .BadName => problem(422, "bad_name", "This name can't be used"),
-        .OtherDisk => problem(409, "other_disk", "It is on another disk"),
-        .ReadOnly => problem(403, "read_only", "The files can only be read"),
-        .Failed => problem(500, "failed", "The disk or the network has a problem"),
+        .NotFound | .Outside => (404, "not_found", "It isn't there"),
+        .NotAllowed => (403, "not_allowed", "The server may not open it"),
+        .NotFolder => (422, "not_folder", "It isn't a folder"),
+        .Exists => (409, "exists", "There is already something with this name"),
+        .BadName => (422, "bad_name", "This name can't be used"),
+        .OtherDisk => (409, "other_disk", "It is on another disk"),
+        .ReadOnly => (403, "read_only", "The files can only be read"),
+        .Failed => (500, "failed", "The disk or the network has a problem"),
     }
 }
 

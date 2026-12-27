@@ -1,0 +1,22 @@
+namespace files.services
+
+/// What was deleted.
+pub shareable service Trash {
+    fn put(path: str, username: str) -> str fails { files.paths.Error }
+    fn list(offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error }
+    fn restore(id: str) -> str fails { files.paths.Error }
+}
+
+/// The trash of the folder `root`.
+pub layer Trash.In(root: str): Trash
+    needs { files.database.Database, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn put(path: str, username: str) -> str fails { files.paths.Error } {
+        provide { files.database.Shared } { files.trash.put(root, path, username)? }
+    }
+    fn list(offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
+        provide { files.database.Shared } { files.trash.list(offset, limit)? }
+    }
+    fn restore(id: str) -> str fails { files.paths.Error } {
+        provide { files.database.Shared } { files.trash.restore(root, id)? }
+    }
+}

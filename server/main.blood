@@ -18,7 +18,7 @@ pub fn main()
             provide { files.database.Database.Queue, files.accounts.Attempts.InMemory } {
                 provide {
                     files.services.Accounts.Live, files.services.CookieRules.Of(settings.secure_cookie),
-                    files.services.Files.In(settings.root), files.services.Status.Live,
+                    files.services.Files.In(settings.root), files.services.Trash.In(settings.root), files.services.Status.Live,
                     files.services.WebFiles.In(settings.web), files.inertia.Assets.Of(frontend),
                 } {
                     provide { files.bootstrap.App, files.bootstrap.OnWorkers } { files.bootstrap.run(settings)? }

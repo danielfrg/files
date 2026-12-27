@@ -24,7 +24,7 @@ test "a slow disk doesn't keep others waiting" {
             admin_username: .None, admin_password: .None, secure_cookie: false,
         }
         provide {
-            files.services.Status.Live, TestCookies, TestAccounts, SlowFiles, TestWeb, TestAssets,
+            files.services.Status.Live, TestCookies, TestAccounts, SlowFiles, TestTrash, TestWeb, TestAssets,
         } {
             provide { files.bootstrap.App, files.bootstrap.OnWorkers } {
                 let (healthy_ms, listed_ms, listing) = scope {

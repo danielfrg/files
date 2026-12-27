@@ -23,7 +23,7 @@ pub layer WebHandlers: files.routes.Web
 }
 
 /// Sends each API route to its handler.
-pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status } {
+pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status, files.services.Trash } {
     fn status(req: http.Request) -> http.Response { files.handlers.api.status.show(req) }
     fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
         files.handlers.api.folders.show(req, path, sort, order, offset, limit)
@@ -32,13 +32,16 @@ pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.s
         files.handlers.api.changes.create_folder(req, input)
     }
     fn rename(req: http.Request, input: files.handlers.api.changes.NewName) -> http.Response { files.handlers.api.changes.rename(req, input) }
+    fn put_in_trash(req: http.Request, input: files.handlers.api.trash.Paths) -> http.Response { files.handlers.api.trash.put(req, input) }
+    fn trash(req: http.Request, offset: Option<u64>, limit: Option<u64>) -> http.Response { files.handlers.api.trash.show(req, offset, limit) }
+    fn restore(req: http.Request, input: files.handlers.api.trash.Ids) -> http.Response { files.handlers.api.trash.restore(req, input) }
 }
 
 /// Answers the `.Worker` routes on the pool, with the same app as the others.
 pub layer OnWorkers: http.WorkerHandler
     needs {
         files.services.Accounts, files.services.CookieRules, files.services.Files, files.services.Status,
-        files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
+        files.services.Trash, files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
     } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         provide { App } { .Reply(http.App.handle(mut req)) }

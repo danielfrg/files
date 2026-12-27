@@ -1,0 +1,35 @@
+namespace files.database
+
+/// All the tables, in the order they were added. One that was released never changes: add another.
+pub const TABLES: [sql.Migration; 2] = [
+    // `name_key` is the name in lowercase: two names can't differ only in that.
+    sql.Migration { version: 1, name: "accounts", up: """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            name_key TEXT NOT NULL UNIQUE,
+            password TEXT NOT NULL,
+            role TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE sessions (
+            token_hash TEXT NOT NULL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users (id),
+            created_at INTEGER NOT NULL,
+            seen_at INTEGER NOT NULL
+        );
+    """ },
+    // What was deleted, and where it was. The things themselves are in the trash folder, each in a folder called `id`.
+    sql.Migration { version: 2, name: "trash", up: """
+        CREATE TABLE trash (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            deleted_at INTEGER NOT NULL,
+            username TEXT NOT NULL
+        );
+        CREATE INDEX trash_deleted_at ON trash (deleted_at);
+    """ },
+]
