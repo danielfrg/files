@@ -24,6 +24,9 @@ Rules:
   `files.database.Shared`, one by one, without transactions.
 - Client paths start with `/` and are relative to `FILES_ROOT`. `internal/paths` turns them into real ones and
   refuses what leads outside. No answer or error may have a real path in it.
+- Nothing replaces or removes what people have: new names go through `changes.move_entry`, and deleting is moving to
+  `.files-trash`, which no path leads to.
+- What changes files uses its folder through `paths.in_folder`, and every API handler asks `handlers.permitted` first.
 - A trap stops the whole server: never index or slice with something from outside without checking it.
 
 ## Web client structure
@@ -33,7 +36,7 @@ Svelte 5, Inertia and TypeScript. In `web/src/`:
 - `pages/`: one component per page, named by the handlers (`Desktop/Index`)
 - `desktop/`: the windows, the top bar and `apps.ts`, the list of apps. A new app is an entry there
 - `apps/`: a folder for each app
-- `lib/`: helpers, and `types.ts`, which mirrors what the API answers
+- `lib/`: helpers, `changes.ts`, which tells the other windows what changed, and `types.ts`, which mirrors what the API answers
 - `design-system/`: the theme, synced. Never edit it here: change it in the design system and sync it
 
 Components come from `@ui-sdk/svelte`, pinned to the version the design system uses. Read
