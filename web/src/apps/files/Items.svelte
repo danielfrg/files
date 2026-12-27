@@ -27,6 +27,8 @@
     onshow: (first: number, last: number) => void;
     /** Whose name is a text field. */
     naming?: number;
+    /** Something new above the entries, whose name is a text field. It has no position: -1. */
+    draft?: T;
     onname?: (name: string) => Promise<string | undefined>;
     oncancelname?: () => void;
   };
@@ -46,6 +48,7 @@
     onsort,
     onshow,
     naming = -1,
+    draft,
     onname,
     oncancelname,
   }: Props = $props();
@@ -72,12 +75,17 @@
 
   const rowHeight = $derived(view === "grid" ? 112 : isTouch ? 44 : 32);
   const perRow = $derived(view === "grid" ? Math.max(1, Math.floor((width - 2 * PADDING) / CELL_WIDTH)) : 1);
+  /** How many places the entries are moved down. A place is where something is drawn, and not the position of an entry. */
+  const shift = $derived(draft ? 1 : 0);
   // While nothing is known, as many as fit.
-  const total = $derived(isLoading ? Math.ceil(height / rowHeight) * perRow : entries.length);
+  const total = $derived(isLoading ? Math.ceil(height / rowHeight) * perRow : entries.length + shift);
   const first = $derived(Math.max(0, Math.floor(scrolled / rowHeight) - SPARE) * perRow);
   const last = $derived(Math.min(total, (Math.ceil((scrolled + height) / rowHeight) + SPARE) * perRow) - 1);
   const shown = $derived(
-    Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => ({ index: first + i, entry: entries[first + i] })),
+    Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => {
+      const index = first + i - shift;
+      return { index, entry: index < 0 ? draft : entries[index] };
+    }),
   );
 
   $effect(() => {
@@ -86,22 +94,34 @@
   });
   $effect(() => {
     void entries;
-    if (last >= first) onshow(first, last);
+    if (last >= first) onshow(Math.max(0, first - shift), last - shift);
   });
   // Also when it was chosen by something else, like the folder one came from.
   $effect(() => {
     const cursor = naming >= 0 ? naming : selection.cursor;
     if (cursor >= 0) untrack(() => reveal(cursor));
   });
+  $effect(() => {
+    if (draft) list.scrollTop = 0;
+  });
 
   function reveal(index: number) {
-    const top = Math.floor(index / perRow) * rowHeight;
+    const top = Math.floor((index + shift) / perRow) * rowHeight;
     if (top < list.scrollTop) list.scrollTop = top;
     else if (top + rowHeight + 2 * PADDING > list.scrollTop + height) list.scrollTop = top + rowHeight + 2 * PADDING - height;
   }
 
-  function press(event: MouseEvent, index: number, entry: T | undefined) {
-    event.stopPropagation();
+  function indexOf(event: Event): number | undefined {
+    const item = (event.target as Element).closest<HTMLElement>("[data-index]");
+    const index = Number(item?.dataset.index ?? -1);
+    return index < 0 ? undefined : index;
+  }
+
+  /** On what was under the pointer when it went down: the rows can move before it is let go. */
+  function press(event: MouseEvent) {
+    const index = event.detail === 0 ? indexOf(event) : pressed;
+    if (index === undefined) return onselect(none);
+    const entry = entries[index];
     if (pointer === "touch" && entry?.kind === "folder" && onopen) return onopen(entry);
     onselect(choose(selection, index, { range: event.shiftKey, toggle: event.metaKey || event.ctrlKey }));
   }
@@ -144,7 +164,8 @@
 </script>
 
 {#if view === "list"}
-  <div class={["headings columns", { "with-from": hasFrom }]}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class={["headings columns", { "with-from": hasFrom }]} onpointerdown={() => (pressed = undefined)}>
     {@render heading("name", "Name", onsort && "name")}
     {#each columns as { id, label, sort } (id)}
       {@render heading(id, label, sort)}
@@ -167,10 +188,9 @@
   onscroll={() => (scrolled = list.scrollTop)}
   onpointerdown={(event) => {
     pointer = event.pointerType;
-    const item = (event.target as Element).closest<HTMLElement>("[data-index]");
-    pressed = item ? Number(item.dataset.index) : undefined;
+    pressed = indexOf(event);
   }}
-  onclick={() => onselect(none)}
+  onclick={press}
   onkeydown={key}
 >
   <div class="all" style:height={`${Math.ceil(total / perRow) * rowHeight}px`}>
@@ -185,13 +205,12 @@
         role="option"
         aria-selected={isChosen}
         aria-setsize={total}
-        aria-posinset={index + 1}
-        style:top={`${Math.floor(index / perRow) * rowHeight}px`}
-        style:left={view === "grid" ? `${((index % perRow) * 100) / perRow}%` : undefined}
+        aria-posinset={index + shift + 1}
+        style:top={`${Math.floor((index + shift) / perRow) * rowHeight}px`}
+        style:left={view === "grid" ? `${(((index + shift) % perRow) * 100) / perRow}%` : undefined}
         style:width={`${100 / perRow}%`}
         style:height={`${rowHeight}px`}
-        onclick={(event) => press(event, index, entry)}
-        ondblclick={() => entry && index !== naming && onopen?.(entry)}
+        ondblclick={() => entry && index >= 0 && index !== naming && onopen?.(entry)}
       >
         {#if entry}
           {@render details(entry, index)}
@@ -223,7 +242,7 @@
 
 {#snippet details(entry: T, index: number)}
   {const kind = $derived(kindOf(entry))}
-  <span class="name" title={view === "grid" ? entry.name : undefined}><EntryIcon type={kind.type} />{#if index === naming && onname && oncancelname}
+  <span class="name" title={view === "grid" ? entry.name : undefined}><EntryIcon type={kind.type} />{#if (index < 0 || index === naming) && onname && oncancelname}
       <NameField name={entry.name} label={entry.name ? `New name for ${entry.name}` : "Name of the new folder"} onsave={onname} oncancel={oncancelname} />
     {:else}<span>{entry.name}</span>{/if}</span>
   {#if view === "list"}

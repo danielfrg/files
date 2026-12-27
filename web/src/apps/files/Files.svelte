@@ -17,7 +17,7 @@
   import Items from "./Items.svelte";
   import MenuArea from "./MenuArea.svelte";
   import PathBar from "./PathBar.svelte";
-  import { choose, follow, forMenu, none } from "./selection";
+  import { choose, clear, follow, forMenu, none } from "./selection";
   import { isFromPointer, isTrashKey, RENAME_KEY, TRASH_KEY } from "./menu";
 
   let { data, active, update, setTitle }: AppProps = $props();
@@ -33,14 +33,9 @@
   /** What gets a name: a new folder, or the entry that has this name now. */
   let naming = $state.raw<{ isNew: boolean; name: string }>();
   const draft: Entry = { name: "", kind: "folder", size: 0, modified: 0, openable: true };
-  const entries = $derived(naming?.isNew ? [draft, ...folder.entries] : folder.entries);
-  const namingAt = $derived.by(() => {
-    if (!naming) return undefined;
-    return naming.isNew ? 0 : folder.entries.findIndex((entry) => entry?.name === naming?.name);
-  });
+  const namingAt = $derived(naming && !naming.isNew ? folder.entries.findIndex((entry) => entry?.name === naming?.name) : -1);
   const chosen = $derived([...selection.chosen].map((index) => folder.entries[index]));
   const only = $derived(chosen.length === 1 ? chosen[0] : undefined);
-  let isTrashing = false;
   /** The folder that was open before. */
   let last = "";
   /** What to choose when the entries are there. */
@@ -140,13 +135,17 @@
   async function saveName(name: string): Promise<string | undefined> {
     const asked = naming;
     const place = path;
+    const before = selection;
     if (!asked) return undefined;
     if (!isName(name)) return "This name can't be used";
     try {
       const from = join(place, asked.name);
       const to = asked.isNew ? await createFolder(join(place, name)) : await rename(from, name);
       if (naming === asked) stopNaming();
-      if (path === place) wanted = nameOf(to);
+      if (path === place && !asked.isNew) {
+        // What is chosen stays so under its new name.
+        known = known.map((entry) => (entry?.name === asked.name ? { ...entry, name: nameOf(to) } : entry));
+      } else if (path === place && selection === before) wanted = nameOf(to);
       announce({ folders: [place], moved: asked.isNew ? undefined : { from, to } });
       return undefined;
     } catch (error) {
@@ -161,19 +160,17 @@
   }
 
   async function trash() {
-    if (isTrashing || selection.chosen.size === 0) return;
-    isTrashing = true;
+    if (selection.chosen.size === 0) return;
     const place = path;
+    const taking = folder.take([...selection.chosen]);
+    selection = clear(selection);
     try {
-      const taken = await folder.take([...selection.chosen]);
-      const outcome = await moveToTrash(taken.map((entry) => join(place, entry.name)));
+      const outcome = await moveToTrash((await taking).map((entry) => join(place, entry.name)));
       announce({ folders: [place], paths: outcome.done.map((one) => one.path), trash: true });
       trashed(outcome);
     } catch (error) {
       failed("Nothing moved to the trash", error);
       folder.refresh();
-    } finally {
-      isTrashing = false;
     }
   }
 
@@ -285,13 +282,14 @@
             <Button onclick={refresh}>Try again</Button>
           {/if}
         </div>
-      {:else if folder.status === "ready" && entries.length === 0}
+      {:else if folder.status === "ready" && folder.entries.length === 0 && !naming?.isNew}
         <div class="message" tabindex="-1" data-window-focus><p>This folder is empty</p></div>
       {:else}
         <Items
           bind:this={items}
           place={`${sort} ${descending} ${path}`}
-          {entries}
+          entries={folder.entries}
+          draft={naming?.isNew ? draft : undefined}
           columns={fileColumns}
           isLoading={folder.status === "loading"}
           view={view.view}
@@ -302,7 +300,7 @@
           onselect={(next) => (selection = next)}
           onopen={open}
           onsort={sortBy}
-          onshow={(first, last) => folder.need(first - (naming?.isNew ? 1 : 0), last)}
+          onshow={(first, last) => folder.need(first, last)}
           naming={namingAt}
           onname={saveName}
           oncancelname={stopNaming}

@@ -14,7 +14,7 @@
   import Items from "../files/Items.svelte";
   import { isFromPointer } from "../files/menu";
   import MenuArea from "../files/MenuArea.svelte";
-  import { follow, forMenu, none } from "../files/selection";
+  import { clear, follow, forMenu, none } from "../files/selection";
 
   let { active, setTitle }: AppProps = $props();
 
@@ -34,7 +34,6 @@
   let selection = $state.raw(none);
   let items = $state<Items<Trashed>>();
   let root: HTMLElement;
-  let isRestoring = false;
 
   trash.open("/", "modified", true);
   onDestroy(() => trash.close());
@@ -46,12 +45,11 @@
   );
 
   // Names aren't unique in here, so it goes by the id.
-  const named = (entries: (Trashed | undefined)[]) => entries.map((entry) => entry && { name: entry.id });
   let known = trash.entries;
   $effect(() => {
     const { entries } = trash;
     untrack(() => {
-      selection = follow(selection, named(known), named(entries));
+      selection = follow(selection, known, entries, (entry) => entry.id);
       known = entries;
     });
   });
@@ -68,10 +66,11 @@
   });
 
   async function restore() {
-    if (isRestoring || selection.chosen.size === 0) return;
-    isRestoring = true;
+    if (selection.chosen.size === 0) return;
+    const taking = trash.take([...selection.chosen]);
+    selection = clear(selection);
     try {
-      const taken = await trash.take([...selection.chosen]);
+      const taken = await taking;
       await putBack(
         taken.map((entry) => entry.id),
         new Map(taken.map((entry) => [entry.id, entry.name])),
@@ -79,8 +78,6 @@
     } catch (error) {
       failed("Nothing restored", error);
       trash.refresh();
-    } finally {
-      isRestoring = false;
     }
   }
 

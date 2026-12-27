@@ -49,8 +49,21 @@ test("the same things stay chosen when others come and go", () => {
   expect(follow(choose(none, 0), names("a"), []).cursor).toBe(-1);
 });
 
-test("what wasn't loaded yet stays chosen where it is", () => {
-  const before = [{ name: "a" }, undefined, undefined];
-  const after = [{ name: "a" }, { name: "b" }, { name: "c" }];
-  expect([...follow(all(none, 3), before, after).chosen]).toEqual([0, 1, 2]);
+test("nothing changes when more of the same entries come", () => {
+  const first = { name: "a" };
+  const some = all(none, 3);
+  expect(follow(some, [first, undefined, undefined], [first, { name: "b" }, { name: "c" }])).toBe(some);
+});
+
+test("nothing stays chosen when it isn't known what it was, or where it is now", () => {
+  const before = [{ name: "a" }, { name: "b" }, undefined];
+  expect(follow(all(none, 3), before, [{ name: "a" }, { name: "x" }, { name: "b" }]).chosen.size).toBe(0);
+  expect(follow(all(none, 2), before, [{ name: "a" }, { name: "x" }, undefined]).chosen.size).toBe(0);
+  // What is certain stays.
+  expect([...follow(choose(none, 0), before, [{ name: "0" }, { name: "a" }, undefined]).chosen]).toEqual([1]);
+});
+
+test("what is chosen can be told apart by something else than its name", () => {
+  const before = [{ id: "1" }, { id: "2" }];
+  expect([...follow(choose(none, 0), before, [{ id: "3" }, { id: "1" }], (one) => one.id).chosen]).toEqual([1]);
 });

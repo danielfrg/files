@@ -34,22 +34,39 @@ export function forMenu(selection: Selection, index: number | undefined): Select
   return selection.chosen.has(index) ? selection : choose(selection, index);
 }
 
-type Named = { name: string } | undefined;
+/** Nothing is chosen, and the keyboard stays where it is. */
+export function clear(selection: Selection): Selection {
+  return { ...selection, chosen: new Set() };
+}
 
-/** The same things, when the entries were loaded again and others came or went. */
-export function follow(selection: Selection, before: Named[], after: Named[]): Selection {
+/**
+ * The same things, when the entries were loaded again and others came or went. Nothing stays chosen when one of them
+ * can't be told: the wrong one could be deleted.
+ */
+export function follow<T>(
+  selection: Selection,
+  before: (T | undefined)[],
+  after: (T | undefined)[],
+  key: (entry: T) => string = (entry) => (entry as { name: string }).name,
+): Selection {
+  // More of the same ones came.
+  if (before[0] !== undefined && before[0] === after[0]) return selection;
   if (selection.cursor < 0 && selection.chosen.size === 0) return selection;
-  let places: Map<string, number> | undefined;
+  const places = new Map(after.flatMap((entry, i) => (entry ? [[key(entry), i] as const] : [])));
   const find = (index: number): number | undefined => {
-    const name = before[index]?.name;
-    if (name === undefined || after[index]?.name === name) return index < after.length ? index : undefined;
-    places ??= new Map(after.flatMap((entry, i) => (entry ? [[entry.name, i] as const] : [])));
-    return places.get(name);
+    const entry = before[index];
+    return entry && places.get(key(entry));
   };
   const last = after.length - 1;
-  const chosen = new Set([...selection.chosen].map(find).filter((index) => index !== undefined));
-  const cursor = find(selection.cursor) ?? Math.min(selection.cursor, last);
-  return { chosen, cursor, anchor: find(selection.anchor) ?? Math.max(0, Math.min(selection.anchor, last)) };
+  const isPartial = places.size < after.length;
+  const found = [...selection.chosen].map((index) => ({ isKnown: before[index] !== undefined, place: find(index) }));
+  const isSure = found.every(({ isKnown, place }) => isKnown && (place !== undefined || !isPartial));
+  const chosen = new Set(isSure ? found.flatMap(({ place }) => place ?? []) : []);
+  return {
+    chosen,
+    cursor: find(selection.cursor) ?? Math.min(selection.cursor, last),
+    anchor: find(selection.anchor) ?? Math.max(0, Math.min(selection.anchor, last)),
+  };
 }
 
 function between(first: number, last: number): Set<number> {

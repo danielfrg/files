@@ -19,9 +19,12 @@
   /** The name that was refused. */
   let refused = "";
   let isBusy = false;
+  /** What was in the field at first. Fields change some names, like those with a line break. */
+  let original = "";
 
   onMount(() => {
     input.value = name;
+    original = input.value;
     input.focus();
     // Without the extension, which mostly stays.
     const dot = name.lastIndexOf(".");
@@ -33,7 +36,7 @@
   async function save() {
     const next = input.value.trim();
     if (isBusy) return;
-    if (!next || next === name) return oncancel();
+    if (!next || input.value === original) return oncancel();
     isBusy = true;
     problem = await onsave(next);
     refused = problem ? next : "";
