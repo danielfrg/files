@@ -8,7 +8,7 @@ RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm check && pnpm test && pnpm build
 
-FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS build
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS source
 ARG TARGETARCH
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates clang curl git libc6-dev lld \
@@ -30,10 +30,13 @@ WORKDIR /src/server
 COPY server/package.blood server/package.lock ./
 RUN blood pkg fetch
 COPY server/ ./
+
+FROM source AS build
 RUN blood build -o files
 
-# `docker build --target test .` runs the tests on Linux.
-FROM build AS test
+# `docker build --target test .` runs the tests on Linux. Not after `build`: Blood can't move a cache that is in
+# another layer.
+FROM source AS test
 RUN blood test && blood check
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
