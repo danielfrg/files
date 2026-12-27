@@ -76,8 +76,8 @@ pub fn put(root: str, paths: [str], username: str) -> Vec<Moved>
 /// Looks at what is at `path`, and makes a place for it in the trash.
 fn prepare(root: str, path: str, username: str) -> Item
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { files.paths.Error } {
-    let path = files.paths.clean(path)?
-    let (folder, name) = files.paths.split(path)?
+    let clean = files.paths.clean(path)?
+    let (folder, name) = files.paths.split(clean)?
     if files.paths.is_trash(root, folder, name)? { fail .NotFound }
     let stat = files.paths.in_folder(root, folder) { place =>
         std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) }
@@ -86,7 +86,7 @@ fn prepare(root: str, path: str, username: str) -> Item
     let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Failed })
     std.sys.Fs.create_dir_mode("$trash/$id", 0o700) catch { e => fail files.paths.from_io(e) }
     let size = if stat.kind is .File { stat.len.to_i64() } else { 0 }
-    Item { id, name, path, kind: word(stat.kind), size, deleted: std.sys.Clock.wall().ns / 1_000_000, username: username.clone() }
+    Item { id, name, path: clean, kind: word(stat.kind), size, deleted: std.sys.Clock.wall().ns / 1_000_000, username: username.clone() }
 }
 
 enum Place { InTrash, Away, Unknown }
