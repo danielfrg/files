@@ -1,0 +1,166 @@
+namespace files.folders
+
+fn query(path: str) -> Query { Query { path: path.clone(), sort: .Name, descending: false, offset: 0, limit: 500 } }
+
+/// The names in a folder, in order.
+fn names(root: str, query: Query) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+    let names: Vec<str> = []
+    for entry in list(root, query)?.entries { names.push(entry.name.clone()) }
+    std.text.join(names, " | ")
+}
+
+/// Why a folder can't be listed, or empty.
+fn refusal(root: str, path: str) -> str needs { std.sys.Fs } {
+    let _listing = list(root, query(path)) catch { e => return "$e".replace("Error.", "") }
+    ""
+}
+
+test "folders come first, and names sort like people expect" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        for name in ["file10", "File2", "b", "A"] { std.sys.write_text("$root/$name", "x")? }
+        std.sys.Fs.create_dir("$root/zoo")?
+        std.sys.Fs.create_dir("$root/Bar")?
+        assert names(root, query("/"))? == "Bar | zoo | A | b | File2 | file10"
+        let down = query("/")
+        down.descending = true
+        assert names(root, down)? == "zoo | Bar | file10 | File2 | b | A"
+    }
+}
+
+test "files sort by size and by time" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        std.sys.write_text("$root/a", "333")?
+        std.sys.write_text("$root/b", "1")?
+        std.sys.write_text("$root/c", "22")?
+        let day = 86_400_000_000_000i64
+        for (name, days) in [("a", 2i64), ("b", 3), ("c", 1)] {
+            let time = std.sys.FileTime.At(std.time.Timestamp { ns: days * day })
+            std.sys.Fs.set_times("$root/$name", time, time)?
+        }
+        let sorted = query("/")
+        sorted.sort = .Size
+        assert names(root, sorted)? == "b | c | a"
+        sorted.sort = .Modified
+        assert names(root, sorted)? == "c | a | b"
+        let first = list(root, sorted)?.entries[0]
+        assert first.modified == 86_400_000
+        assert first.size == 2
+        assert first.kind == "file"
+        assert first.openable
+    }
+}
+
+test "a page has some of the entries and the total of all" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        for name in ["1", "2", "3", "4", "5"] { std.sys.write_text("$root/$name", "")? }
+        let page = query("/")
+        page.offset = 1
+        page.limit = 2
+        assert names(root, page)? == "2 | 3"
+        assert list(root, page)?.total == 5
+        page.offset = 4
+        assert names(root, page)? == "5"
+        page.offset = 9
+        assert names(root, page)? == ""
+        page.offset = std.u64.MAX
+        assert names(root, page)? == ""
+    }
+}
+
+test "an empty folder has no entries" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let listing = list(dir.path(), query("/"))?
+        assert listing.total == 0
+        assert listing.entries.is_empty()
+        assert listing.path == "/"
+    }
+}
+
+test "unusual names come back unchanged" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        for name in ["a #1%?.txt", "it's \"it\".txt", "film 🎬.mkv"] { std.sys.write_text("$root/$name", "")? }
+        assert names(root, query("/"))? == "a #1%?.txt | film 🎬.mkv | it's \"it\".txt"
+    }
+}
+
+test "a folder that can't be listed says why" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        std.sys.write_text("$root/file", "")?
+        assert refusal(root, "/file") == "NotFolder"
+        assert refusal(root, "/nothing") == "NotFound"
+        std.sys.Fs.create_dir_mode("$root/locked", 0)?
+        // Root can read everything, so there it is just empty.
+        let locked = refusal(root, "/locked")
+        assert locked == "NotAllowed" || locked == ""
+        assert names(root, query("/"))? == "locked | file"
+    }
+}
+
+test "links that lead nowhere or outside are shown, but don't open" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let base = dir.path().clone()
+        let root = "$base/root"
+        std.sys.Fs.make_dir_all("$root/shows")?
+        std.sys.Fs.create_dir("$base/other")?
+        std.sys.Fs.symlink("nothing", "$root/broken")?
+        std.sys.Fs.symlink("../other", "$root/outside")?
+        std.sys.Fs.symlink("shows", "$root/inside")?
+        let seen = ""
+        for entry in list(root, query("/"))?.entries { seen.push("${entry.name} ${entry.kind} ${entry.openable}; ") }
+        assert seen == "inside folder true; shows folder true; broken link false; outside link false; "
+    }
+}
+
+/// A file system where `gone` is removed right after its folder was listed.
+layer Vanishing: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path.ends_with("/gone") { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+test "what disappears while listing is left out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let root = dir.path().clone()
+        for name in ["gone", "here"] { std.sys.write_text("$root/$name", "")? }
+        provide { Vanishing } { assert names(root, query("/"))? == "here" }
+    }
+}
+
+test "a name that isn't text is shown, but doesn't open" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("folders")?
+        defer dir.close_quiet()
+        let path = std.bytes.of_str("${dir.path()}/bad-")
+        path.push(255)
+        // macOS refuses names like this, so there is nothing to see there.
+        let made = try std.sys.Fs.write_os(std.path.OsPath.from_bytes(path), [])
+        if made is .Err(_) { return }
+        let listing = list(dir.path(), query("/"))?
+        assert listing.total == 1
+        assert listing.entries[0].name.starts_with("bad-")
+        assert !listing.entries[0].openable
+    }
+}

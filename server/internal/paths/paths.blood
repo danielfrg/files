@@ -1,0 +1,57 @@
+/// The paths people use, like `/shows/one`, and the real ones they stand for.
+///
+/// This is the only thing between a request and the rest of the disk, so every path from outside goes
+/// through `real`.
+namespace files.paths
+
+/// Why a path can't be used. Never has a real path in it.
+@derive(Eq, Show)
+pub enum Error {
+    /// It doesn't look like `/a/b`.
+    Bad,
+    NotFound,
+    /// It leads out of the root, through a link.
+    Outside,
+    /// The server may not read it.
+    NotAllowed,
+    /// There is something there, but not a folder.
+    NotFolder,
+    /// The disk or the network has a problem.
+    Failed,
+}
+
+/// `path` without a slash at the end. Refuses what isn't plain, like `..`.
+pub fn clean(path: str) -> str fails { Error } {
+    if path == "/" { return "/" }
+    if !path.starts_with("/") || path.contains("\u{0}") { fail .Bad }
+    let plain = if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    let parts = plain[1..plain.len()].clone()
+    for part in parts.split("/") {
+        if part.is_empty() || part == "." || part == ".." { fail .Bad }
+    }
+    plain
+}
+
+/// Where `path` really is, with its links followed. It exists and is in `root`.
+pub fn real(root: str, path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let path = clean(path)?
+    let top = std.sys.Fs.resolve(root) catch { e => fail from_io(e) }
+    let place = std.sys.Fs.resolve("$top$path") catch { e => fail from_io(e) }
+    // Before looking whether it exists, so that nobody learns what is outside.
+    if !is_inside(top, place) { fail .Outside }
+    let _stat = std.sys.Fs.stat(place) catch { e => fail from_io(e) }
+    place
+}
+
+/// Whether `place` is `top` or in it. Compares whole names: `/root-2` isn't in `/root`.
+pub fn is_inside(top: str, place: str) -> bool {
+    top == "/" || place == top || place.starts_with("$top/")
+}
+
+pub fn from_io(error: std.sys.IoError) -> Error {
+    match error.kind {
+        .NotFound | .NotDir => .NotFound,
+        .Denied | .NotPermitted => .NotAllowed,
+        _ => .Failed,
+    }
+}

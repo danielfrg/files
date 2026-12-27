@@ -1,0 +1,46 @@
+namespace files.paths
+
+/// What `clean` says, or the error.
+fn cleaned(path: str) -> str { clean(path) catch { e => return "$e".replace("Error.", "") } }
+
+test "a path from outside starts with a slash and has only plain parts" {
+    for path in ["", "a", "/a//b", "/a/../b", "/..", "/a/./b", "/a\u{0}b"] { assert cleaned(path) == "Bad" }
+    assert cleaned("/") == "/"
+    assert cleaned("/a/") == "/a"
+    assert cleaned("/a #1%?/ñ 🎬") == "/a #1%?/ñ 🎬"
+    assert cleaned("/..a/b..") == "/..a/b.."
+}
+
+/// A folder `root` to browse, with a sibling `root-2`, links between them and a folder in it.
+fn place(base: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$base/root/shows/one")?
+    std.sys.Fs.make_dir_all("$base/root-2/secret")?
+    std.sys.write_text("$base/root/film.mkv", "film")?
+    std.sys.Fs.symlink("$base/root-2", "$base/root/out")?
+    std.sys.Fs.symlink("shows", "$base/root/in")?
+}
+
+/// The real path without `base`, or the error.
+fn found(base: str, path: str) -> str needs { std.sys.Fs } {
+    let path = real("$base/root", path) catch { e => return "$e".replace("Error.", "") }
+    path.replace(base, "")
+}
+
+test "a real path stays in the root" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("paths")?
+        defer dir.close_quiet()
+        let base = dir.path().clone()
+        place(base)?
+        assert found(base, "/") == "/root"
+        assert found(base, "/shows/one") == "/root/shows/one"
+        assert found(base, "/film.mkv") == "/root/film.mkv"
+        assert found(base, "/in/one") == "/root/shows/one"
+        assert found(base, "/nothing") == "NotFound"
+        assert found(base, "/film.mkv/x") == "NotFound"
+        assert found(base, "/../root-2") == "Bad"
+        assert found(base, "/out") == "Outside"
+        assert found(base, "/out/secret") == "Outside"
+        assert found(base, "/out/nothing") == "Outside"
+    }
+}

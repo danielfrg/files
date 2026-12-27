@@ -1,0 +1,167 @@
+/// What is in a folder.
+namespace files.folders
+
+@derive(Eq, Show, Copy)
+pub enum Sort { Name, Size, Modified, Kind }
+
+pub struct Query {
+    path: str,
+    sort: Sort,
+    descending: bool,
+    /// Which part of the entries to return.
+    offset: u64,
+    limit: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Entry {
+    name: str,
+    /// `folder` or `file`, also for links to them. `link` leads nowhere or outside the root, and `other` is
+    /// something like a socket.
+    kind: str,
+    size: u64,
+    /// Milliseconds since 1970.
+    modified: i64,
+    openable: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Listing {
+    path: str,
+    entries: Vec<Entry>,
+    /// How many there are, not only in this part.
+    total: u64,
+}
+
+/// An entry before anything is known but its name and kind.
+struct Found {
+    entry: Entry,
+    /// What it is sorted by: its name in lowercase.
+    key: str,
+    /// Where it really is, which is somewhere else for a link.
+    place: str,
+}
+
+pub fn list(root: str, query: Query) -> Listing needs { std.sys.Fs } fails { files.paths.Error } {
+    let path = files.paths.clean(query.path)?
+    let folder = files.paths.real(root, path)?
+    let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+    let listed = std.sys.Fs.list_lossless(folder) catch {
+        std.sys.IoError { kind: .NotDir, .. } => fail .NotFolder,
+        e => fail files.paths.from_io(e),
+    }
+
+    let found: Vec<Found> = []
+    for item in listed.entries { found.push(look(top, folder, item)) }
+    for bytes in listed.invalid {
+        // There is no way to ask for this name, so it is only shown.
+        let name = std.text.from_utf8_lossy(bytes)
+        found.push(Found { key: std.text.lower(name), place: "", entry: Entry { name, kind: "other", size: 0, modified: 0, openable: false } })
+    }
+
+    // Asking for the size and time of each entry takes long in big folders, so only the ones in this part
+    // are asked for when the order doesn't depend on it.
+    let needs_all = query.sort == .Size || query.sort == .Modified
+    if needs_all {
+        let there: Vec<Found> = []
+        for one in move found { if measure(mut one) { there.push(move one) } }
+        found = move there
+    }
+    found.sort_by({ a, b => compare(a, b, query) })
+
+    let total = found.len()
+    let entries: Vec<Entry> = []
+    let start = std.num.min(query.offset, total)
+    let end = start + std.num.min(query.limit, total - start)
+    for i in start..end {
+        if needs_all || measure(mut found[i]) { entries.push(found[i].entry.clone()) }
+    }
+    Listing { path, entries, total }
+}
+
+fn look(top: str, folder: str, item: std.sys.DirEntry) -> Found needs { std.sys.Fs } {
+    let place = if folder == "/" { "/${item.name}" } else { "$folder/${item.name}" }
+    let kind = item.kind
+    if kind is .Symlink {
+        // Looked at like what it leads to, unless that is nowhere or outside.
+        let target = std.sys.Fs.resolve(place) ?? ""
+        if !target.is_empty() && files.paths.is_inside(top, target) {
+            if (try std.sys.Fs.stat(target)) is .Ok(stat) {
+                kind = stat.kind
+                place = target
+            }
+        }
+    }
+    let word = match kind { .Dir => "folder", .File => "file", .Symlink => "link", .Other => "other" }
+    let openable = kind is .Dir || kind is .File
+    Found {
+        key: std.text.lower(item.name), place,
+        entry: Entry { name: item.name.clone(), kind: word, size: 0, modified: 0, openable },
+    }
+}
+
+/// Finds out the size and time. `false` when it isn't there any more.
+fn measure(mut found: Found) -> bool needs { std.sys.Fs } {
+    if found.place.is_empty() { return true }
+    let stat = std.sys.Fs.stat(found.place) catch {
+        std.sys.IoError { kind, .. } => return !(kind is .NotFound),
+    }
+    if found.entry.kind == "file" { found.entry.size = stat.len }
+    found.entry.modified = stat.modified.ns / 1_000_000
+    true
+}
+
+/// Folders before files, whichever way it is sorted.
+fn compare(a: Found, b: Found, query: Query) -> std.Ordering {
+    let a_is_folder = a.entry.kind == "folder"
+    if a_is_folder != (b.entry.kind == "folder") { return if a_is_folder { .Less } else { .Greater } }
+    let order: std.Ordering = match query.sort {
+        .Name => .Equal,
+        .Size => a.entry.size.cmp(b.entry.size),
+        .Modified => a.entry.modified.cmp(b.entry.modified),
+        .Kind => extension(a.key).cmp(extension(b.key)),
+    }
+    if order is .Equal { order = compare_names(a.key, b.key) }
+    if order is .Equal { order = a.entry.name.cmp(b.entry.name) }
+    if !query.descending { return order }
+    match order { .Less => .Greater, .Equal => .Equal, .Greater => .Less }
+}
+
+/// What comes after the last dot, or empty.
+fn extension(name: str) -> str { std.path.extension(name) ?? "" }
+
+/// Compares names with the numbers in them as numbers: `file2` before `file10`.
+fn compare_names(a: str, b: str) -> std.Ordering {
+    let i = 0u64
+    let j = 0u64
+    while i < a.len() && j < b.len() {
+        let x = a.byte(i)
+        let y = b.byte(j)
+        if is_digit(x) && is_digit(y) {
+            let (from_a, to_a) = number_at(a, i)
+            let (from_b, to_b) = number_at(b, j)
+            // Without zeros in front, the longer number is the bigger one.
+            let order = (to_a - from_a).cmp(to_b - from_b)
+            if order is .Equal { order = a[from_a..to_a].cmp(b[from_b..to_b]) }
+            if !(order is .Equal) { return order }
+            i = to_a
+            j = to_b
+        } else {
+            if x != y { return x.cmp(y) }
+            i += 1
+            j += 1
+        }
+    }
+    (a.len() - i).cmp(b.len() - j)
+}
+
+fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// Where the number at `at` starts, without zeros in front, and where it ends.
+fn number_at(text: str, at: u64) -> (u64, u64) {
+    let from = at
+    while from < text.len() && text.byte(from) == '0' { from += 1 }
+    let to = from
+    while to < text.len() && is_digit(text.byte(to)) { to += 1 }
+    (from, to)
+}
