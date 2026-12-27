@@ -89,12 +89,16 @@ fn prepare(root: str, path: str, username: str) -> Item
     Item { id, name, path: clean, kind: word(stat.kind), size, deleted: std.sys.Clock.wall().ns / 1_000_000, username: username.clone() }
 }
 
+@derive(Copy)
 enum Place { InTrash, Away, Unknown }
 
 /// Whether the item is in the trash. When it isn't, this also takes its folder away, so that it can't get there any
 /// more, not even when somebody is just moving it.
 fn look(root: str, item: Item) -> Place needs { std.sys.Fs } {
-    let trash = open_trash(root) catch { _ => return .Unknown }
+    let trash = match try open_trash(root) {
+        .Ok(trash) => trash,
+        .Err(_) => return .Unknown,
+    }
     let folder = "$trash/${item.id}"
     let removed = try std.sys.Fs.remove(folder)
     if removed is .Ok(_) { return .Away }
@@ -204,10 +208,8 @@ fn make_folders(root: str, path: str) needs { std.sys.Fs } fails { files.paths.E
 fn open_trash(root: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
     let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
     let trash = files.paths.join(top, files.paths.TRASH)
-    std.sys.Fs.create_dir_mode(trash, 0o700) catch {
-        std.sys.IoError { kind: .Exists, .. } => {},
-        e => fail files.paths.from_io(e),
-    }
+    let made = try std.sys.Fs.create_dir_mode(trash, 0o700)
+    if made is .Err(e) && !(e.kind is .Exists) { fail files.paths.from_io(e) }
     let stat = std.sys.Fs.stat(trash) catch { e => fail files.paths.from_io(e) }
     // Not a link somebody made, which could lead anywhere.
     if !(stat.kind is .Dir) { fail .Failed }
