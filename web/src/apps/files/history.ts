@@ -42,6 +42,22 @@ export function nameOf(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1) || "Files";
 }
 
+/** Whether `path` is `folder`, or in it. */
+export function isIn(path: string, folder: string): boolean {
+  return path === folder || folder === "/" || path.startsWith(`${folder}/`);
+}
+
+/** Where `path` is, now that `from` is `to`. */
+export function renamed(path: string, from: string, to: string): string {
+  return isIn(path, from) ? to + path.slice(from.length) : path;
+}
+
+/** The history, now that `from` is `to`. */
+export function replace(history: History, from: string, to: string): History {
+  if (!history.paths.some((path) => isIn(path, from))) return history;
+  return { ...history, paths: history.paths.map((path) => renamed(path, from, to)) };
+}
+
 /** The folders that lead to `path`, and itself. */
 export function parts(path: string): { name: string; path: string }[] {
   const names = path.split("/").filter(Boolean);

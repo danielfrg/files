@@ -1,18 +1,24 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, ArrowUp, LayoutGrid, List, RefreshCw } from "@lucide/svelte";
+  import { ArrowLeft, ArrowRight, ArrowUp, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Trash2 } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
+  import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/svelte/menu";
   import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
   import { onDestroy, tick, untrack } from "svelte";
   import type { AppProps } from "../../desktop/apps";
-  import { listFolder } from "../../lib/api";
+  import { failed, trashed } from "../../desktop/notices";
+  import { createFolder, listFolder, moveToTrash, rename } from "../../lib/api";
+  import { announce, type Change, listen } from "../../lib/changes";
   import { formatCount, formatSize } from "../../lib/format";
   import type { Entry, Sort } from "../../lib/types";
+  import { fileColumns } from "./columns";
   import { Folder } from "./folder.svelte";
   import FolderTree from "./FolderTree.svelte";
-  import { asView, back, current, forward, type History, join, nameOf, parent, visit } from "./history";
+  import { asView, back, current, forward, type History, isIn, join, nameOf, parent, replace, visit } from "./history";
   import Items from "./Items.svelte";
+  import MenuArea from "./MenuArea.svelte";
   import PathBar from "./PathBar.svelte";
-  import { choose, none } from "./selection";
+  import { choose, follow, forMenu, none } from "./selection";
+  import { isFromPointer, isTrashKey, TRASH_KEY } from "./menu";
 
   let { data, active, update, setTitle }: AppProps = $props();
 
@@ -23,6 +29,18 @@
   const folder = new Folder();
   let selection = $state.raw(none);
   let tree = $state<FolderTree>();
+  let items = $state<Items<Entry>>();
+  /** What gets a name: a new folder, or the entry that has this name now. */
+  let naming = $state.raw<{ isNew: boolean; name: string }>();
+  const draft: Entry = { name: "", kind: "folder", size: 0, modified: 0, openable: true };
+  const entries = $derived(naming?.isNew ? [draft, ...folder.entries] : folder.entries);
+  const namingAt = $derived.by(() => {
+    if (!naming) return undefined;
+    return naming.isNew ? 0 : folder.entries.findIndex((entry) => entry?.name === naming?.name);
+  });
+  const chosen = $derived([...selection.chosen].map((index) => folder.entries[index]));
+  const only = $derived(chosen.length === 1 ? chosen[0] : undefined);
+  let isTrashing = false;
   /** The folder that was open before. */
   let last = "";
   /** What to choose when the entries are there. */
@@ -32,18 +50,25 @@
     folder.open(path, sort, descending);
     untrack(() => {
       selection = none;
+      naming = undefined;
       wanted = last !== path && parent(last) === path ? nameOf(last) : "";
       last = path;
       setTitle(nameOf(path));
     });
   });
-  // Going up chooses the folder one comes from.
+  /** The entries that `selection` is about. */
+  let known = folder.entries;
   $effect(() => {
-    if (folder.status !== "ready" || !wanted) return;
-    const index = folder.entries.findIndex((entry) => entry?.name === wanted);
-    wanted = "";
-    if (index >= 0) selection = choose(none, index);
+    const { entries, status } = folder;
+    untrack(() => {
+      // Going up chooses the folder one comes from, and what was just made or got a new name stays chosen.
+      const index = wanted && status === "ready" ? entries.findIndex((entry) => entry?.name === wanted) : -1;
+      if (status === "ready") wanted = "";
+      selection = index >= 0 ? choose(none, index) : follow(selection, known, entries);
+      known = entries;
+    });
   });
+  $effect(() => listen(change));
   onDestroy(() => folder.close());
 
   let root: HTMLElement;
@@ -86,9 +111,82 @@
   }
 
   function refresh() {
-    selection = none;
     folder.refresh();
     tree?.refresh();
+  }
+
+  /** Something changed, in this window or in another one. */
+  function change(what: Change) {
+    const history = what.moved ? replace(view.history, what.moved.from, what.moved.to) : view.history;
+    if (history !== view.history) {
+      // This folder has a new name, and is still the same one.
+      if (current(history) !== path) last = "";
+      update({ ...view, history });
+    }
+    if (what.folders.includes(path) || what.gone?.some((gone) => isIn(path, gone))) folder.refresh();
+    tree?.change(what);
+  }
+
+  function startFolder() {
+    if (folder.status !== "ready") return;
+    selection = none;
+    naming = { isNew: true, name: "" };
+  }
+
+  function startRename() {
+    if (only) naming = { isNew: false, name: only.name };
+  }
+
+  async function saveName(name: string): Promise<string | undefined> {
+    const asked = naming;
+    const place = path;
+    if (!asked) return undefined;
+    try {
+      const from = join(place, asked.name);
+      const to = asked.isNew ? await createFolder(join(place, name)) : await rename(from, name);
+      if (naming === asked) stopNaming();
+      if (path === place) wanted = nameOf(to);
+      announce({ folders: [place], moved: asked.isNew ? undefined : { from, to } });
+      return undefined;
+    } catch (error) {
+      if (naming !== asked) failed(`${name} not saved`, error);
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  function stopNaming() {
+    naming = undefined;
+    void keepKeyboard();
+  }
+
+  async function trash() {
+    if (isTrashing || selection.chosen.size === 0) return;
+    isTrashing = true;
+    const place = path;
+    try {
+      const taken = await folder.take([...selection.chosen]);
+      const outcome = await moveToTrash(taken.map((entry) => join(place, entry.name)));
+      announce({ folders: [place], gone: outcome.done.map((one) => one.path), trash: true });
+      trashed(outcome);
+    } catch (error) {
+      failed("Nothing moved to the trash", error);
+      folder.refresh();
+    } finally {
+      isTrashing = false;
+    }
+  }
+
+  function act(value: string) {
+    if (value === "open" && only) open(only);
+    else if (value === "rename") startRename();
+    else if (value === "trash") void trash();
+    else if (value === "new-folder") startFolder();
+    else if (value === "refresh") refresh();
+  }
+
+  /** The menu is for what is under the pointer. From the keyboard, for what is chosen. */
+  function aim(event: Event | undefined) {
+    if (isFromPointer(event) && items) selection = forMenu(selection, items.pressedAt());
   }
 
   /** To the closest folder that is still there. */
@@ -106,8 +204,16 @@
   }
 
   function key(event: KeyboardEvent) {
-    if ((event.target as Element).closest("input")) return;
-    const isUp = event.key === "Backspace" || (event.key === "ArrowUp" && (event.altKey || event.metaKey));
+    if ((event.target as Element).closest("input, [role=menu]")) return;
+    if (isTrashKey(event) || event.key === "F2") {
+      if (!(event.target as Element).closest("[role=listbox]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "F2") startRename();
+      else if (!event.repeat) void trash();
+      return;
+    }
+    const isUp = (event.key === "Backspace" && !event.metaKey) || (event.key === "ArrowUp" && (event.altKey || event.metaKey));
     if (isUp) go(visit(view.history, parent(path)));
     else if (event.altKey && event.key === "ArrowLeft") go(back(view.history));
     else if (event.altKey && event.key === "ArrowRight") go(forward(view.history));
@@ -117,6 +223,25 @@
   }
 </script>
 
+{#snippet forChosen()}
+  <MenuItem value="open" disabled={!only?.openable || only.kind !== "folder"}><FolderOpen aria-hidden="true" />Open</MenuItem>
+  <MenuItem value="rename" shortcut="F2" disabled={!only}><Pencil aria-hidden="true" />Rename</MenuItem>
+  <MenuItem value="trash" shortcut={TRASH_KEY}><Trash2 aria-hidden="true" />Move to trash</MenuItem>
+{/snippet}
+{#snippet forFolder()}
+  <MenuItem value="new-folder" disabled={folder.status !== "ready"}><FolderPlus aria-hidden="true" />New folder</MenuItem>
+  <MenuItem value="refresh"><RefreshCw aria-hidden="true" />Refresh</MenuItem>
+{/snippet}
+
+<Menu
+  onAction={act}
+  onOpenChange={(isOpen, { event }) => {
+    if (isOpen && !(event?.target as Element | null)?.closest?.("[data-slot=menu-trigger]")) aim(event);
+  }}
+  onOpenChangeComplete={(isOpen) => {
+    if (!isOpen) void keepKeyboard();
+  }}
+>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={root} class="files" onkeydowncapture={key}>
   <div class="tools">
@@ -137,6 +262,7 @@
     </Button>
     <PathBar {path} onvisit={(to) => go(visit(view.history, to))} onclose={keepKeyboard} />
     <Button data-variant="ghost" aria-label="Refresh" title="Refresh" onclick={refresh}><RefreshCw aria-hidden="true" /></Button>
+    <MenuTrigger data-variant="ghost" aria-label="Actions" title="Actions" payload="all"><Ellipsis aria-hidden="true" /></MenuTrigger>
     <SegmentedControl aria-label="View" value={view.view} onValueChange={(value) => update({ ...view, view: value === "grid" ? "grid" : "list" })}>
       <SegmentedControlIndicator />
       <SegmentedControlItem value="list" aria-label="List" title="List"><List aria-hidden="true" /></SegmentedControlItem>
@@ -145,7 +271,7 @@
   </div>
   <div class="body">
     <div class="tree"><FolderTree bind:this={tree} {path} onvisit={(to) => go(visit(view.history, to))} /></div>
-    <div class="contents">
+    <MenuArea oncontextmenu={aim} disabled={folder.status === "failed"}>
       {#if folder.problem && folder.status === "failed"}
         <div class="message" tabindex="-1" data-window-focus>
           {#if folder.problem.code === "not_allowed"}
@@ -158,12 +284,14 @@
             <Button onclick={refresh}>Try again</Button>
           {/if}
         </div>
-      {:else if folder.status === "ready" && folder.entries.length === 0}
+      {:else if folder.status === "ready" && entries.length === 0}
         <div class="message" tabindex="-1" data-window-focus><p>This folder is empty</p></div>
       {:else}
         <Items
+          bind:this={items}
           place={`${sort} ${descending} ${path}`}
-          entries={folder.entries}
+          {entries}
+          columns={fileColumns}
           isLoading={folder.status === "loading"}
           view={view.view}
           {sort}
@@ -173,10 +301,13 @@
           onselect={(next) => (selection = next)}
           onopen={open}
           onsort={sortBy}
-          onshow={(first, last) => folder.need(first, last)}
+          onshow={(first, last) => folder.need(first - (naming?.isNew ? 1 : 0), last)}
+          naming={namingAt}
+          onname={saveName}
+          oncancelname={stopNaming}
         />
       {/if}
-    </div>
+    </MenuArea>
   </div>
   <footer>
     {#if folder.status === "ready"}
@@ -187,6 +318,14 @@
     {/if}
   </footer>
 </div>
+<MenuContent finalFocus="none">
+  {#snippet children(state)}
+    {#if chosen.length > 0}{@render forChosen()}{/if}
+    {#if chosen.length > 0 && state.payload === "all"}<MenuSeparator />{/if}
+    {#if chosen.length === 0 || state.payload === "all"}{@render forFolder()}{/if}
+  {/snippet}
+</MenuContent>
+</Menu>
 
 <style>
   .files {
@@ -203,7 +342,7 @@
     padding: 0 var(--space-2) var(--space-2);
     border-bottom: 1px solid var(--line-faint);
   }
-  .tools > :global([data-slot="button"]) {
+  .tools > :global(:is([data-slot="button"], [data-slot="menu-trigger"])) {
     width: var(--size-sm);
     height: var(--size-sm);
     padding: 0;
@@ -237,12 +376,6 @@
   }
   .tree :global([data-slot="tree-label"]) {
     height: 30px;
-  }
-  .contents {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-width: 0;
   }
   .message {
     display: flex;
@@ -286,7 +419,7 @@
     }
   }
   @media (pointer: coarse) {
-    .tools > :global([data-slot="button"]) {
+    .tools > :global(:is([data-slot="button"], [data-slot="menu-trigger"])) {
       width: var(--size-lg);
       height: var(--size-lg);
     }

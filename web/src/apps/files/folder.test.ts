@@ -85,3 +85,46 @@ test("refreshing keeps what there is until the answer, and an error replaces it"
   expect(folder.problem?.code).toBe("not_found");
   expect(folder.entries).toEqual([]);
 });
+
+test("what is chosen can be asked for, also when it wasn't loaded", async () => {
+  const { asked, folder } = server();
+  folder.open("/big", "name", false);
+  asked[0]?.answer(listing("/big", 0, 500, 1200));
+  await settle();
+  folder.need(500, 510);
+  const taken = folder.take([3, 700, 1100]);
+  await settle();
+  asked.find((one) => one.offset === 500)?.answer(listing("/big", 500, 500, 1200));
+  await settle();
+  asked.find((one) => one.offset === 1000)?.answer(listing("/big", 1000, 200, 1200));
+  expect((await taken).map((entry) => entry.name)).toEqual(["/big 3", "/big 700", "/big 1100"]);
+  expect(asked.map((one) => one.offset)).toEqual([0, 500, 1000]);
+});
+
+test("nothing is taken from a folder that changed or can't be loaded", async () => {
+  const { asked, folder } = server();
+  folder.open("/big", "name", false);
+  asked[0]?.answer(listing("/big", 0, 500, 1200));
+  await settle();
+  const taken = expect(folder.take([700])).rejects.toThrow(ApiError);
+  await settle();
+  asked[1]?.answer(listing("/big", 500, 500, 1199));
+  await taken;
+  const failed = server();
+  failed.folder.open("/big", "name", false);
+  failed.asked[0]?.answer(listing("/big", 0, 500, 1200));
+  await settle();
+  const refused = expect(failed.folder.take([700])).rejects.toThrow(ApiError);
+  await settle();
+  failed.asked[1]?.fail(new ApiError("offline", ""));
+  await refused;
+});
+
+test("nothing is asked for from before the first entry", async () => {
+  const { asked, folder } = server();
+  folder.open("/small", "name", false);
+  asked[0]?.answer(listing("/small", 0, 3));
+  await settle();
+  folder.need(-1, 2);
+  expect(asked).toHaveLength(1);
+});

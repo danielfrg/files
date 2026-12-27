@@ -2,6 +2,8 @@ import type { Component } from "svelte";
 import Files from "../apps/files/Files.svelte";
 import FilesIcon from "../apps/files/FilesIcon.svelte";
 import { start } from "../apps/files/history";
+import Trash from "../apps/trash/Trash.svelte";
+import TrashIcon from "../apps/trash/TrashIcon.svelte";
 
 /** What the component of an app gets. */
 export type AppProps = {
@@ -26,6 +28,7 @@ export type App = {
 
 export const apps: App[] = [
   { id: "files", name: "Files", icon: FilesIcon, component: Files, size: { width: 920, height: 560 }, data: () => start("/") },
+  { id: "trash", name: "Trash", icon: TrashIcon, component: Trash, size: { width: 760, height: 460 }, data: () => null },
 ];
 
 export function appOf(id: string): App | undefined {

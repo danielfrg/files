@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { asView, back, current, forward, join, type History, nameOf, parent, parts, start, visit } from "./history";
+import { asView, back, current, forward, isIn, join, type History, nameOf, parent, parts, renamed, replace, start, visit } from "./history";
 
 const at = (...paths: string[]) => paths.reduce<History>((history, path) => visit(history, path), { paths: ["/"], index: 0 });
 
@@ -51,4 +51,20 @@ test("what isn't a view starts at the top", () => {
   for (const old of [undefined, null, 7, {}, { history: { paths: [], index: 0 } }, { ...view, history: { paths: ["/a"], index: 4 } }, { ...view, sort: "color" }]) {
     expect(asView(old)).toEqual(start("/"));
   }
+});
+
+test("a folder with a new name is followed", () => {
+  expect(renamed("/a/b", "/a", "/z")).toBe("/z/b");
+  expect(renamed("/a", "/a", "/z")).toBe("/z");
+  expect(renamed("/ab", "/a", "/z")).toBe("/ab");
+  const history = at("/a", "/a/b", "/ab");
+  expect(replace(history, "/a", "/z").paths).toEqual(["/", "/z", "/z/b", "/ab"]);
+  expect(replace(history, "/none", "/z")).toBe(history);
+});
+
+test("what is in a folder", () => {
+  expect(isIn("/a", "/a")).toBe(true);
+  expect(isIn("/a/b", "/a")).toBe(true);
+  expect(isIn("/ab", "/a")).toBe(false);
+  expect(isIn("/a", "/")).toBe(true);
 });

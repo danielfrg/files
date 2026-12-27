@@ -20,4 +20,22 @@ export type Listing = {
   total: number;
 };
 
+export type TrashItem = {
+  id: string;
+  name: string;
+  /** Where it was. */
+  path: string;
+  kind: "folder" | "file" | "link" | "other";
+  size: number;
+  /** Milliseconds since 1970. */
+  deleted: number;
+  username: string;
+};
+
+/** What went well and what didn't, when something is done with many. */
+export type Outcome = {
+  done: { id: string; path: string }[];
+  failed: { id: string; path: string; code: string; detail: string }[];
+};
+
 export type Sort = "name" | "size" | "modified" | "kind";

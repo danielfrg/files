@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Toast, ToastAction, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/svelte/toast";
   import { type App, appOf, apps } from "../../desktop/apps";
   import Layout from "../../desktop/Layout.svelte";
   import { load, save } from "../../desktop/saved";
@@ -94,6 +95,15 @@
       {/each}
     </main>
   </div>
+  <ToastRegion>
+    <Toast>
+      <div data-slot="stack">
+        <ToastTitle />
+        <ToastDescription />
+      </div>
+      <ToastAction />
+    </Toast>
+  </ToastRegion>
 </Layout>
 
 <style>

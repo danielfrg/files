@@ -4,7 +4,8 @@
   import { listFolder } from "../../lib/api";
   import { untrack } from "svelte";
   import EntryIcon from "./EntryIcon.svelte";
-  import { join, parts } from "./history";
+  import { join, nameOf, parts, renamed } from "./history";
+  import type { Change } from "../../lib/changes";
 
   type Props = { path: string; onvisit: (path: string) => void };
 
@@ -31,6 +32,24 @@
   /** Asks again for the folders that lead to the one that is open, and for those in it. */
   export function refresh() {
     void follow(path, true);
+  }
+
+  /** Shows what changed, where it was loaded. */
+  export function change({ folders, moved }: Change) {
+    if (moved) {
+      const now = (path: string) => renamed(path, moved.from, moved.to);
+      loaded = Object.fromEntries(
+        Object.entries(loaded).map(([folder, inside]) => [
+          now(folder),
+          inside.map((branch) => ({ name: nameOf(now(branch.path)), path: now(branch.path) })),
+        ]),
+      );
+      expanded = expanded.map(now);
+    }
+    for (const folder of folders) {
+      // The window says what is wrong with a folder.
+      if (loaded[folder]) load(folder).catch(() => {});
+    }
   }
 
   async function follow(to: string, again = false) {

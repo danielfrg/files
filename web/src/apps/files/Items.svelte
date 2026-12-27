@@ -1,38 +1,57 @@
-<script lang="ts">
+<script lang="ts" generics="T extends Entry">
   import { ArrowDown, ArrowUp } from "@lucide/svelte";
   import { untrack } from "svelte";
-  import { formatDate, formatSize, kindOf } from "../../lib/format";
+  import { kindOf } from "../../lib/format";
   import type { Entry, Sort } from "../../lib/types";
+  import type { Column } from "./columns";
   import EntryIcon from "./EntryIcon.svelte";
+  import NameField from "./NameField.svelte";
   import { all, choose, none, type Selection } from "./selection";
 
   type Props = {
     /** Changes when other entries are shown, which start at the top. */
     place: string;
-    entries: (Entry | undefined)[];
+    entries: (T | undefined)[];
+    columns: Column<T>[];
     isLoading: boolean;
     view: "list" | "grid";
-    sort: Sort;
-    descending: boolean;
+    sort?: Sort;
+    descending?: boolean;
     selection: Selection;
     active: boolean;
     onselect: (selection: Selection) => void;
-    onopen: (entry: Entry) => void;
-    onsort: (sort: Sort) => void;
+    /** Nothing opens without it. */
+    onopen?: (entry: T) => void;
+    onsort?: (sort: Sort) => void;
     /** These are shown, and have to be loaded. */
     onshow: (first: number, last: number) => void;
+    /** Whose name is a text field. */
+    naming?: number;
+    onname?: (name: string) => Promise<string | undefined>;
+    oncancelname?: () => void;
   };
 
-  let { place, entries, isLoading, view, sort, descending, selection, active, onselect, onopen, onsort, onshow }: Props =
-    $props();
+  let {
+    place,
+    entries,
+    columns,
+    isLoading,
+    view,
+    sort,
+    descending = false,
+    selection,
+    active,
+    onselect,
+    onopen,
+    onsort,
+    onshow,
+    naming = -1,
+    onname,
+    oncancelname,
+  }: Props = $props();
 
-  const COLUMNS: { sort: Sort; label: string }[] = [
-    { sort: "name", label: "Name" },
-    { sort: "size", label: "Size" },
-    { sort: "modified", label: "Modified" },
-    { sort: "kind", label: "Kind" },
-  ];
   const id = $props.id();
+  const hasFrom = $derived(columns.some((column) => column.id === "from"));
   const isTouch = matchMedia("(pointer: coarse)").matches;
   const PADDING = 6;
   const CELL_WIDTH = 116;
@@ -44,6 +63,12 @@
   let height = $state(0);
   let scrolled = $state(0);
   let pointer = "mouse";
+  /** Where the pointer went down last. Undefined next to the entries. */
+  let pressed: number | undefined;
+
+  export function pressedAt(): number | undefined {
+    return pressed;
+  }
 
   const rowHeight = $derived(view === "grid" ? 112 : isTouch ? 44 : 32);
   const perRow = $derived(view === "grid" ? Math.max(1, Math.floor((width - 2 * PADDING) / CELL_WIDTH)) : 1);
@@ -65,7 +90,7 @@
   });
   // Also when it was chosen by something else, like the folder one came from.
   $effect(() => {
-    const cursor = selection.cursor;
+    const cursor = naming >= 0 ? naming : selection.cursor;
     if (cursor >= 0) untrack(() => reveal(cursor));
   });
 
@@ -75,9 +100,9 @@
     else if (top + rowHeight + 2 * PADDING > list.scrollTop + height) list.scrollTop = top + rowHeight + 2 * PADDING - height;
   }
 
-  function press(event: MouseEvent, index: number, entry: Entry | undefined) {
+  function press(event: MouseEvent, index: number, entry: T | undefined) {
     event.stopPropagation();
-    if (pointer === "touch" && entry?.kind === "folder") return onopen(entry);
+    if (pointer === "touch" && entry?.kind === "folder" && onopen) return onopen(entry);
     onselect(choose(selection, index, { range: event.shiftKey, toggle: event.metaKey || event.ctrlKey }));
   }
 
@@ -91,7 +116,7 @@
     const { cursor } = selection;
     if (event.key === "Enter") {
       const entry = entries[cursor];
-      if (entry) onopen(entry);
+      if (entry) onopen?.(entry);
       return;
     }
     if (event.key === "Escape") return onselect(none);
@@ -119,9 +144,10 @@
 </script>
 
 {#if view === "list"}
-  <div class="headings columns">
-    {#each COLUMNS as column (column.sort)}
-      {@render heading(column.sort, column.label)}
+  <div class={["headings columns", { "with-from": hasFrom }]}>
+    {@render heading("name", "Name", onsort && "name")}
+    {#each columns as { id, label, sort } (id)}
+      {@render heading(id, label, sort)}
     {/each}
   </div>
 {/if}
@@ -130,7 +156,7 @@
   bind:this={list}
   bind:clientWidth={width}
   bind:clientHeight={height}
-  class={["items", view, { active }]}
+  class={["items", view, { active, "with-from": hasFrom }]}
   role="listbox"
   aria-label="Contents"
   aria-multiselectable="true"
@@ -139,7 +165,11 @@
   tabindex="0"
   data-window-focus
   onscroll={() => (scrolled = list.scrollTop)}
-  onpointerdown={(event) => (pointer = event.pointerType)}
+  onpointerdown={(event) => {
+    pointer = event.pointerType;
+    const item = (event.target as Element).closest<HTMLElement>("[data-index]");
+    pressed = item ? Number(item.dataset.index) : undefined;
+  }}
   onclick={() => onselect(none)}
   onkeydown={key}
 >
@@ -151,6 +181,7 @@
       <div
         id={`${id}-${index}`}
         class={["item columns", { chosen: isChosen, cursor: index === selection.cursor, closed: entry && !entry.openable }]}
+        data-index={index}
         role="option"
         aria-selected={isChosen}
         aria-setsize={total}
@@ -160,10 +191,10 @@
         style:width={`${100 / perRow}%`}
         style:height={`${rowHeight}px`}
         onclick={(event) => press(event, index, entry)}
-        ondblclick={() => entry && onopen(entry)}
+        ondblclick={() => entry && index !== naming && onopen?.(entry)}
       >
         {#if entry}
-          {@render details(entry)}
+          {@render details(entry, index)}
         {:else}
           <span class="name"><i class="icon"></i><i class="text"></i></span>
         {/if}
@@ -172,27 +203,33 @@
   </div>
 </div>
 
-{#snippet heading(by: Sort, label: string)}
+{#snippet heading(id: string, label: string, by?: Sort)}
+  {#if by}
   <button
     type="button"
-    class={by}
+    class={id}
     aria-label={by === sort ? `${label}, sorted ${descending ? "down" : "up"}` : `Sort by ${label.toLowerCase()}`}
-    onclick={() => onsort(by)}
+    onclick={() => onsort?.(by)}
   >
     {label}
     {#if by === sort}
       {#if descending}<ArrowDown aria-hidden="true" />{:else}<ArrowUp aria-hidden="true" />{/if}
     {/if}
   </button>
+  {:else}
+    <span class={id}>{label}</span>
+  {/if}
 {/snippet}
 
-{#snippet details(entry: Entry)}
+{#snippet details(entry: T, index: number)}
   {const kind = $derived(kindOf(entry))}
-  <span class="name" title={view === "grid" ? entry.name : undefined}><EntryIcon type={kind.type} /><span>{entry.name}</span></span>
+  <span class="name" title={view === "grid" ? entry.name : undefined}><EntryIcon type={kind.type} />{#if index === naming && onname && oncancelname}
+      <NameField name={entry.name} label={entry.name ? `New name for ${entry.name}` : "Name of the new folder"} onsave={onname} oncancel={oncancelname} />
+    {:else}<span>{entry.name}</span>{/if}</span>
   {#if view === "list"}
-    <span class="size">{entry.kind === "file" ? formatSize(entry.size) : ""}</span>
-    <span class="modified">{entry.modified ? formatDate(entry.modified) : ""}</span>
-    <span class="kind">{kind.label}</span>
+    {#each columns as { id, text } (id)}
+      <span class={id}>{text(entry)}</span>
+    {/each}
   {/if}
 {/snippet}
 
@@ -204,8 +241,16 @@
     column-gap: var(--space-4);
     padding-inline: var(--space-2);
   }
+  .with-from.columns,
+  .with-from .columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 172px;
+  }
   .size {
     justify-self: end;
+  }
+  .from {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .headings {
     flex: none;
@@ -214,6 +259,11 @@
     overflow: hidden;
     border-bottom: 1px solid var(--line-faint);
     scrollbar-gutter: stable;
+  }
+  .headings > span {
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 500;
   }
   .headings button {
     display: flex;
@@ -265,6 +315,9 @@
     outline: none;
     white-space: nowrap;
   }
+  .item:has(:global(.field)) {
+    z-index: 1;
+  }
   .item:hover {
     background: color-mix(in oklab, var(--ink) 4%, transparent);
   }
@@ -284,7 +337,7 @@
     min-width: 0;
     color: var(--ink);
   }
-  .name > span:last-child {
+  .name > span:last-child:not(:global(.field)) {
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -302,7 +355,7 @@
     flex-direction: column;
     gap: var(--space-1);
   }
-  .grid .name > span:last-child {
+  .grid .name > span:last-child:not(:global(.field)) {
     display: -webkit-box;
     max-width: 100%;
     overflow: hidden;
@@ -348,6 +401,10 @@
     }
     .columns > .modified {
       display: none;
+    }
+    .with-from.columns,
+    .with-from .columns {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
   }
 </style>
