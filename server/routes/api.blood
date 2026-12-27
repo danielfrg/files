@@ -1,0 +1,18 @@
+namespace files.routes
+
+/// The JSON API, under `/api`.
+///
+/// `.Worker` runs a route on the worker pool. All that use the disk or the database do, because one thread
+/// answers all the other requests.
+@derive(http.Api)
+pub service Api {
+    /// What is running, and who is logged in.
+    @http.get(path: "/status", body_plan: .Worker)
+    @http.request(req)
+    fn status(req: http.Request) -> http.Response
+
+    /// What is in a folder: `path`, `sort` (name, size, modified or kind), `order` (asc or desc), and `offset`
+    /// and `limit` for a part of it, at most 1000.
+    @http.get(path: "/folders", body_plan: .Worker)
+    fn folders(path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response
+}

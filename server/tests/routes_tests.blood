@@ -1,12 +1,188 @@
 /// Feature tests: requests go through the routes, without a network.
 namespace files.tests
 
-bundle TestApp = { files.routes.Web.Http.App, files.bootstrap.WebHandlers }
+layer TestAssets: files.inertia.Assets {
+    fn current() -> files.inertia.Frontend { files.inertia.Frontend { tags: "", version: "v1" } }
+}
 
-test "the health check answers" {
+/// Ada can log in with `right`, and then has the token `ada-token`. It works until she logs out.
+layer TestAccounts: files.services.Accounts {
+    let ended: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+
+    fn log_in(username: str, password: str) -> str fails { files.accounts.Error } {
+        if username == "busy" { fail .TooMany { seconds: 12 } }
+        if username != "ada" || password != "right" { fail .WrongLogin }
+        "ada-token"
+    }
+    fn user_of(token: str) -> Option<files.accounts.User> fails { files.accounts.Error } {
+        if token == "broken" { fail .Storage { message: "/data/files.db is locked" } }
+        if token != "ada-token" || std.sync.Shared.with_mutex(ended, { mut e => e }) { return .None }
+        .Some(files.accounts.User { id: 1, username: "ada", role: "admin" })
+    }
+    fn log_out(token: str) fails { files.accounts.Error } {
+        if token == "ada-token" { std.sync.Shared.with_mutex(ended, { mut e => { e = true } }) }
+    }
+}
+
+/// Answers with what was asked, and has some folders that go wrong.
+layer TestFiles: files.services.Files {
+    fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
+        match query.path {
+            "/locked" => fail .NotAllowed,
+            "/gone" => fail .NotFound,
+            "/outside" => fail .Outside,
+            "/file" => fail .NotFolder,
+            "/broken" => fail .Failed,
+            "/.." => fail .Bad,
+            _ => {}
+        }
+        let name = "${query.sort} ${query.descending} ${query.offset} ${query.limit}"
+        let entry = files.folders.Entry { name, kind: "file", size: 5, modified: 7, openable: true }
+        files.folders.Listing { path: query.path.clone(), entries: [entry], total: 1 }
+    }
+}
+
+layer TestCookies: files.services.CookieRules { fn secure() -> bool { true } }
+layer TestWeb: files.services.WebFiles { fn dir() -> str { "/web" } }
+
+bundle TestApp = {
+    files.bootstrap.App,
+    files.services.Status.Live,
+    TestCookies,
+    TestAccounts,
+    TestFiles,
+    TestWeb,
+    TestAssets,
+    std.sys.MemFs,
+}
+
+const JSON: str = "Content-Type: application/json\r\n"
+const SESSION: str = "Cookie: other=1; files_session=ada-token\r\n"
+
+fn body_of(res: http.Response) -> str { if res.body is .Text(text) { text.clone() } else { "" } }
+
+test "the health check answers without a session" {
     provide { TestApp } {
         let res = http.call(.Get, "/healthz")
         assert res.status == 200
-        assert res.body == .Text("ok")
+        assert body_of(res) == "ok"
+    }
+}
+
+test "without a session there is only the login page" {
+    provide { TestApp } {
+        let home = http.call(.Get, "/")
+        assert home.status == 303
+        assert home.header("Location") == .Some("/login")
+        let login = http.call(.Get, "/login")
+        assert login.status == 200
+        assert body_of(login).contains("Login/Index")
+        for path in ["/api/status", "/api/folders?path=/", "/api/nothing"] {
+            let res = http.call(.Get, path)
+            assert res.status == 401
+            assert body_of(res).contains(r#""code":"logged_out""#)
+        }
+        assert http.call(.Get, "/api/status", "Cookie: files_session=wrong\r\n").status == 401
+        // Inertia follows this, instead of showing the login page inside of the desktop.
+        let visit = http.call(.Get, "/", "X-Inertia: true\r\nX-Inertia-Version: v1\r\n")
+        assert visit.status == 409
+        assert visit.header("X-Inertia-Location") == .Some("/login")
+    }
+}
+
+test "with a session there is the desktop" {
+    provide { TestApp } {
+        let home = http.call(.Get, "/", SESSION)
+        assert home.status == 200
+        assert body_of(home).contains("Desktop/Index")
+        assert body_of(home).contains(r#""user":{"username":"ada","role":"admin"}"#)
+        assert home.header("Cache-Control") == .Some("no-store")
+        let status = http.call(.Get, "/api/status", SESSION)
+        assert status.status == 200
+        assert body_of(status) == r#"{"name":"Files","version":"0.1.0","user":{"username":"ada","role":"admin"}}"#
+        let login = http.call(.Get, "/login", SESSION)
+        assert login.status == 303
+        assert login.header("Location") == .Some("/")
+    }
+}
+
+test "logging in gives a cookie, and logging out ends it" {
+    provide { TestApp } {
+        let res = http.call(.Post, "/login", JSON, r#"{"username":"ada","password":"right"}"#)
+        assert res.status == 204
+        assert res.header("Set-Cookie") == .Some("files_session=ada-token; Path=/; Max-Age=2592000; SameSite=Lax; Secure; HttpOnly")
+        assert http.call(.Get, "/api/status", SESSION).status == 200
+        let out = http.call(.Post, "/logout", SESSION)
+        assert out.status == 204
+        assert (out.header("Set-Cookie") ?? "").contains("Max-Age=0")
+        assert http.call(.Get, "/api/status", SESSION).status == 401
+    }
+}
+
+test "a wrong login says so" {
+    provide { TestApp } {
+        let wrong = http.call(.Post, "/login", JSON, r#"{"username":"ada","password":"wrong"}"#)
+        assert wrong.status == 422
+        assert body_of(wrong).contains(r#""code":"wrong_login""#)
+        assert wrong.header("Set-Cookie").is_none()
+        let busy = http.call(.Post, "/login", JSON, r#"{"username":"busy","password":"right"}"#)
+        assert busy.status == 429
+        assert busy.header("Retry-After") == .Some("12")
+        assert http.call(.Post, "/login", JSON, "{}").status == 422
+    }
+}
+
+test "a page of another site can't log in or out" {
+    provide { TestApp } {
+        let foreign = "Host: files.example.com\r\nOrigin: https://example.com\r\n"
+        assert http.call(.Post, "/login", "$JSON$foreign", r#"{"username":"ada","password":"right"}"#).status == 403
+        assert http.call(.Post, "/logout", "$SESSION$foreign").status == 403
+        assert http.call(.Get, "/api/status", SESSION).status == 200
+        let own = "Host: files.example.com\r\nOrigin: https://files.example.com\r\n"
+        assert http.call(.Post, "/logout", "$SESSION$own").status == 204
+    }
+}
+
+test "a folder is listed as asked" {
+    provide { TestApp } {
+        let res = http.call(.Get, "/api/folders?path=%2Fa%20%231%25%3F&sort=size&order=desc&offset=3&limit=5000", SESSION)
+        assert res.status == 200
+        assert body_of(res) == r#"{"path":"/a #1%?","entries":[{"name":"Sort.Size true 3 1000","kind":"file","size":5,"modified":7,"openable":true}],"total":1}"#
+        assert res.header("Cache-Control") == .Some("no-store")
+        let plain = http.call(.Get, "/api/folders", SESSION)
+        assert body_of(plain).contains(r#"{"path":"/","entries":[{"name":"Sort.Name false 0 500""#)
+        assert http.call(.Get, "/api/folders?sort=color", SESSION).status == 422
+        assert http.call(.Get, "/api/folders?order=up", SESSION).status == 422
+        assert http.call(.Get, "/api/folders?offset=-1", SESSION).status >= 400
+    }
+}
+
+test "what goes wrong has a code" {
+    provide { TestApp } {
+        for (path, status, code) in [
+            ("/locked", 403u16, "not_allowed"), ("/gone", 404, "not_found"), ("/outside", 404, "not_found"),
+            ("/file", 422, "not_folder"), ("/..", 422, "bad_path"), ("/broken", 500, "failed"),
+        ] {
+            let res = http.call(.Get, "/api/folders?path=$path", SESSION)
+            assert res.status == status
+            assert body_of(res).contains("\"code\":\"$code\"")
+        }
+        // Not even an error says where the files of the server are.
+        let broken = http.call(.Get, "/api/status", "Cookie: files_session=broken\r\n")
+        assert broken.status == 500
+        assert !body_of(broken).contains("/data")
+    }
+}
+
+test "the web client's files are served, and nothing outside their folder" {
+    provide { TestApp } {
+        std.sys.Fs.make_dir_all("/web/assets")?
+        std.sys.write_text("/web/assets/app-1.js", "hello()")?
+        std.sys.write_text("/web/secret.txt", "secret")?
+        assert http.call(.Get, "/assets/app-1.js").status == 200
+        assert http.call(.Get, "/assets/app-2.js").status == 404
+        assert http.call(.Get, "/assets/../secret.txt").status != 200
+        assert http.call(.Get, "/assets/%2e%2e/secret.txt").status != 200
+        assert http.call(.Get, "/assets/%2e%2e%2fsecret.txt").status != 200
     }
 }

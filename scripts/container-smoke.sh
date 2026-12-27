@@ -17,6 +17,13 @@ curl --fail --silent --show-error "$address/healthz" >/dev/null || { docker logs
 docker exec "$name" sh -c 'test "$(id -u)" = 1000'
 echo "ok: the server"
 
+docker exec "$name" sh -c 'echo hello > /files/hello.txt'
+[ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$address/api/folders?path=/")" = 401 ]
+cookie=$(curl --fail --silent --show-error --output /dev/null --dump-header - --json '{"username":"admin","password":"smoke-test-password"}' \
+    "$address/login" | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p')
+curl --fail --silent --show-error --header "Cookie: $cookie" "$address/api/folders?path=/" | grep --quiet '"name":"hello.txt"'
+echo "ok: it logs in and lists a folder"
+
 docker stop --time 10 "$name" >/dev/null
 code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 [ "$code" = 0 ] || { echo "stopped with $code"; docker logs "$name"; exit 1; }

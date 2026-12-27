@@ -1,11 +1,29 @@
 namespace files
 
 /// Starts the app. Everything it is made of is put together in `bootstrap/`.
-pub fn main() fails { std.sys.IoError, http.RouteConflict, files.settings.Invalid } {
+pub fn main()
+    fails {
+        std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, files.settings.Invalid, files.inertia.NotBuilt,
+        files.accounts.Error, files.paths.Error, sql.Error,
+    } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let settings = files.settings.load()?
-        provide { http.Exchange.FromApp, files.routes.Web.Http.App, files.bootstrap.WebHandlers } {
-            files.bootstrap.run(settings)?
+        let frontend = files.bootstrap.frontend(settings)?
+        // Better to not start than to show an empty desktop.
+        let _root = files.paths.real(settings.root, "/")?
+        provide { sql.sqlite.Open(settings.database, .{}) } {
+            // The usual mode needs shared memory, which network storage doesn't have.
+            sql.sqlite.Sqlite.pragma_exec("journal_mode = DELETE")?
+            files.accounts.start(settings.admin_username, settings.admin_password)?
+            provide { files.database.Database.Queue, files.accounts.Attempts.InMemory } {
+                provide {
+                    files.services.Accounts.Live, files.services.CookieRules.Of(settings.secure_cookie),
+                    files.services.Files.In(settings.root), files.services.Status.Live,
+                    files.services.WebFiles.In(settings.web), files.inertia.Assets.Of(frontend),
+                } {
+                    provide { files.bootstrap.App, files.bootstrap.OnWorkers } { files.bootstrap.run(settings)? }
+                }
+            }
         }
     }
 }

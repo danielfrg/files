@@ -1,0 +1,14 @@
+namespace files.handlers.desktop
+
+/// The props of `web/src/pages/Desktop/Index.svelte`.
+@derive(std.Json)
+struct Index { user: files.handlers.sessions.Me, version: str }
+
+/// The home page.
+pub fn show(req: http.Request) -> http.Response
+    needs { files.services.Accounts, files.services.Status, files.inertia.Assets } {
+    let user = files.handlers.sessions.current(req) catch { e => return files.handlers.of_account(e) }
+    let .Some(me) = user else { return files.handlers.sessions.redirect(req, "/login") }
+    let props = Index { user: me, version: files.services.Status.version() }
+    files.inertia.render(req, "Desktop/Index", props).with_header("Cache-Control", "no-store")
+}

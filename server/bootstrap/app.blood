@@ -1,20 +1,79 @@
 namespace files.bootstrap
 
+/// How many requests can wait for the disk at once, and how many more can wait for their turn.
+const WORKERS: u64 = 8
+const WAITING: u64 = 64
+
+/// The routes and the handlers that answer them. `main` adds the services they use.
+pub bundle App = { files.routes.Gate, files.routes.Web.Http.App, WebHandlers, ApiHandlers }
+
 /// Sends each web route to its handler.
-pub layer WebHandlers: files.routes.Web {
+pub layer WebHandlers: files.routes.Web
+    needs {
+        files.routes.Api, files.services.Accounts, files.services.CookieRules, files.services.Status,
+        files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
+    } {
+    fn desktop(req: http.Request) -> http.Response { files.handlers.desktop.show(req) }
+    fn login(req: http.Request) -> http.Response { files.handlers.sessions.create(req) }
+    fn log_in(input: files.handlers.sessions.Login) -> http.Response { files.handlers.sessions.store(input) }
+    fn log_out(req: http.Request) -> http.Response { files.handlers.sessions.destroy(req) }
+    fn asset(file: str) -> http.Response fails { std.NotFound } { files.handlers.assets.show(file)? }
     fn health() -> str { files.handlers.health.show() }
+    fn api(mut r: http.At<files.routes.Api.Http.Routes>) -> http.Response { files.routes.Api.Http.handle(mut r) }
+}
+
+/// Sends each API route to its handler.
+pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status } {
+    fn status(req: http.Request) -> http.Response { files.handlers.api.status.show(req) }
+    fn folders(path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
+        files.handlers.api.folders.show(path, sort, order, offset, limit)
+    }
+}
+
+/// Answers the `.Worker` routes on the pool, with the same app as the others.
+pub layer OnWorkers: http.WorkerHandler
+    needs {
+        files.services.Accounts, files.services.CookieRules, files.services.Files, files.services.Status,
+        files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
+    } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        provide { App } { .Reply(http.App.handle(mut req)) }
+    }
+}
+
+/// The web client the pages load: Vite's dev server when `FILES_VITE` is set, the built one if not.
+pub fn frontend(settings: files.settings.Settings) -> files.inertia.Frontend
+    needs { std.sys.Fs } fails { files.inertia.NotBuilt } {
+    if settings.vite is .Some(url) { return files.inertia.dev(url) }
+    files.inertia.built(settings.web)?
 }
 
 /// Serves until Ctrl-C or `SIGTERM`.
 pub fn run(settings: files.settings.Settings)
-    needs { http.Exchange, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
-    fails { std.sys.IoError, http.RouteConflict } {
+    needs {
+        http.App, http.WorkerHandler, files.database.Database, sql.Db, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
+    }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    let count = std.num.min(WORKERS, http.WorkerPool.max_workers())
+    let pool = http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: count + WAITING }, workers: count, max_response_bytes: 4_194_304,
+    })?
+    defer pool.release()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: settings.host.bits(), port: settings.port })?
     defer handle.release()
     std.sys.Stdio.eprintln("Files is listening on http://${settings.host}:${settings.port}")
-    provide { http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
-        http.BoundServer.run_on_signals(move server, signals)?
+    provide { http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+        scope {
+            // Ends in the opposite order: the workers finish what they do, and then the database can close.
+            let database = fork { files.database.serve() }
+            defer std.tasks.Task.join_ok<()>(move database)
+            defer files.database.Database.close()
+            let workers = fork { pool.run() }
+            defer std.tasks.Task.join_ok<()>(move workers)
+            defer pool.close()
+            http.BoundServer.run_on_signals(move server, signals)?
+        }
     }
 }

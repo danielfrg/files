@@ -9,7 +9,7 @@ pub struct Frontend {
 }
 
 /// Which frontend the pages load.
-pub service Assets {
+pub shareable service Assets {
     fn current() -> Frontend
 }
 

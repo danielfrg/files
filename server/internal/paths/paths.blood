@@ -5,7 +5,7 @@
 namespace files.paths
 
 /// Why a path can't be used. Never has a real path in it.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Error {
     /// It doesn't look like `/a/b`.
     Bad,

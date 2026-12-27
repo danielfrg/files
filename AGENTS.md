@@ -20,6 +20,8 @@ Rules:
 
 - One thread answers requests, and a mounted folder can be slow or hang. What touches the files people browse, or
   hashes a password, has `body_plan: .Worker` in its route and runs on the worker pool.
+- One task has the only connection to the database (`internal/database`). Workers send it their statements through
+  `files.database.Shared`, one by one, without transactions.
 - Client paths start with `/` and are relative to `FILES_ROOT`. `internal/paths` turns them into real ones and
   refuses what leads outside. No answer or error may have a real path in it.
 - A trap stops the whole server: never index or slice with something from outside without checking it.

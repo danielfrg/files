@@ -1,0 +1,93 @@
+/// A real server on a free port, with a disk that takes its time.
+namespace files.tests
+
+const SLOW_MS: i64 = 2000
+
+/// Listing `/slow` takes two seconds.
+layer SlowFiles: files.services.Files {
+    fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
+        if query.path == "/slow" { wait_ms(SLOW_MS.to_u64()) }
+        files.folders.Listing { path: query.path.clone(), entries: [], total: 0 }
+    }
+}
+
+test "a slow disk doesn't keep others waiting" {
+    provide {
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Signals.Test,
+        std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue,
+    } {
+        let port = free_port()?
+        let settings = files.settings.Settings {
+            host: std.sys.Ipv4Addr.LOCALHOST, port, web: "/web", vite: .None, root: "/", database: "",
+            admin_username: .None, admin_password: .None, secure_cookie: false,
+        }
+        provide {
+            files.services.Status.Live, TestCookies, TestAccounts, SlowFiles, TestWeb, TestAssets,
+        } {
+            provide { files.bootstrap.App, files.bootstrap.OnWorkers } {
+                let (healthy_ms, listed_ms, listing) = scope {
+                    let asking = fork { ask(port) }
+                    let _: Option<()> = try { files.bootstrap.run(settings)? }
+                    std.tasks.Task.join_ok<(i64, i64, str)>(move asking)
+                }
+                assert healthy_ms >= 0 && healthy_ms < 200
+                assert listed_ms >= SLOW_MS
+                assert listing.contains("200 OK")
+                assert listing.contains(r#"{"path":"/slow","entries":[],"total":0}"#)
+            }
+        }
+    }
+}
+
+/// How long `/healthz` takes while a slow folder is being listed, how long that listing takes, and its answer.
+/// Then stops the server.
+fn ask(port: u16) -> (i64, i64, str) needs { std.sys.Net, std.sys.Clock, std.sys.Signals.TestControl, std.tasks.Tasks } {
+    let start = std.sys.Clock.now()
+    while !get(port, "/healthz").contains("200 OK") {
+        if ms_since(start) > 5000 { break }
+        wait_ms(5)
+    }
+    let result = scope {
+        let from = std.sys.Clock.now()
+        let slow = fork { get(port, "/api/folders?path=/slow") }
+        wait_ms(200)
+        let before = std.sys.Clock.now()
+        let healthy = get(port, "/healthz").contains("200 OK")
+        let healthy_ms = if healthy { ms_since(before) } else { -1 }
+        let listing = std.tasks.Task.join_ok<str>(move slow)
+        (healthy_ms, ms_since(from), listing)
+    }
+    std.sys.Signals.Test.inject(.Term)
+    // Wakes the server up, so that it sees the signal.
+    let _ = get(port, "/healthz")
+    result
+}
+
+/// The whole answer, or nothing when it fails.
+fn get(port: u16, path: str) -> str needs { std.sys.Net } {
+    let answer: Option<str> = try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "GET $path HTTP/1.1\r\nHost: localhost\r\n${SESSION}Connection: close\r\n\r\n")?
+        let reply = std.bytes.Bytes.new()
+        while reply.len() < 4096 {
+            if std.sys.Net.recv_upto(fd, mut reply, 4096 - reply.len())? == 0 { break }
+        }
+        std.bytes.to_str(reply.view_of())?
+    }
+    answer ?? ""
+}
+
+fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = http.listen(0)?
+    defer std.sys.Net.close(move listener) ?? ()
+    std.sys.Net.local_port(listener)?
+}
+
+fn ms_since(start: u64) -> i64 needs { std.sys.Clock } { ((std.sys.Clock.now() - start) / 1_000_000).to_i64() }
+
+fn wait_ms(ms: u64) {
+    let flag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(ms * 1_000_000)
+    std.sync.WaitFlag.close(move flag)
+}

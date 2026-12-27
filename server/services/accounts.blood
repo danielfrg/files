@@ -1,0 +1,32 @@
+namespace files.services
+
+/// Who can log in, and who is logged in.
+pub shareable service Accounts {
+    /// Starts a session, and returns its token.
+    fn log_in(username: str, password: str) -> str fails { files.accounts.Error }
+    /// Whose session this is, if it is one.
+    fn user_of(token: str) -> Option<files.accounts.User> fails { files.accounts.Error }
+    fn log_out(token: str) fails { files.accounts.Error }
+}
+
+pub layer Accounts.Live: Accounts
+    needs { files.database.Database, std.sys.Clock, std.sys.Random, files.accounts.Attempts } {
+    fn log_in(username: str, password: str) -> str fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.log_in(username, password)? }
+    }
+    fn user_of(token: str) -> Option<files.accounts.User> fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.user_of(token)? }
+    }
+    fn log_out(token: str) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.log_out(token)? }
+    }
+}
+
+/// Whether browsers only send the session's cookie over HTTPS.
+pub shareable service CookieRules {
+    fn secure() -> bool
+}
+
+pub layer CookieRules.Of(is_secure: bool): CookieRules {
+    fn secure() -> bool { is_secure }
+}

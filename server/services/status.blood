@@ -1,0 +1,12 @@
+namespace files.services
+
+/// What is running.
+pub shareable service Status {
+    fn name() -> str
+    fn version() -> str
+}
+
+pub layer Status.Live: Status {
+    fn name() -> str { "Files" }
+    fn version() -> str { "0.1.0" }
+}

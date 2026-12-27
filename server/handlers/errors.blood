@@ -1,0 +1,33 @@
+/// How what goes wrong is answered: `{"code": "not_found", "status": 404, "detail": "..."}`.
+///
+/// Clients go by the code. The detail is for people, and never says where something is on the server.
+namespace files.handlers
+
+@derive(std.Json)
+struct Problem { code: str, status: u16, detail: str }
+
+pub fn problem(status: u16, code: str, detail: str) -> http.Response {
+    http.Response.problem_json(status, Problem { code: code.clone(), status, detail: detail.clone() })
+}
+
+pub fn logged_out() -> http.Response { problem(401, "logged_out", "Log in first") }
+
+pub fn of_path(error: files.paths.Error) -> http.Response {
+    match error {
+        .Bad => problem(422, "bad_path", "This isn't a path"),
+        // The same for both, so that nobody learns what is outside.
+        .NotFound | .Outside => problem(404, "not_found", "It isn't there"),
+        .NotAllowed => problem(403, "not_allowed", "The server may not open it"),
+        .NotFolder => problem(422, "not_folder", "It isn't a folder"),
+        .Failed => problem(500, "failed", "The disk or the network has a problem"),
+    }
+}
+
+pub fn of_account(error: files.accounts.Error) -> http.Response {
+    match error {
+        .WrongLogin => problem(422, "wrong_login", "Wrong username or password"),
+        .TooMany { seconds } => problem(429, "too_many", "Too many wrong passwords. Try again in $seconds seconds").with_header("Retry-After", "$seconds"),
+        .Invalid { message } => problem(422, "invalid", message),
+        .Storage { .. } => problem(500, "failed", "The database can't be used"),
+    }
+}

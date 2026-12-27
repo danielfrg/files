@@ -1,0 +1,54 @@
+/// Logging in and out. The session's token is in a cookie.
+namespace files.handlers.sessions
+
+const COOKIE: str = "files_session"
+
+@derive(std.Json, Eq, Show)
+pub struct Login { username: str, password: str }
+
+/// What the web client gets to know about who is logged in.
+@derive(std.Json, Eq, Show)
+pub struct Me { username: str, role: str }
+
+@derive(Copy, std.Json)
+struct NoProps {}
+
+/// The login page.
+pub fn create(req: http.Request) -> http.Response needs { files.services.Accounts, files.inertia.Assets } {
+    let user = current(req) catch { e => return files.handlers.of_account(e) }
+    if user.is_some() { return redirect(req, "/") }
+    files.inertia.render(req, "Login/Index", NoProps {}).with_header("Cache-Control", "no-store")
+}
+
+pub fn store(input: Login) -> http.Response needs { files.services.Accounts, files.services.CookieRules } {
+    let token = files.services.Accounts.log_in(input.username, input.password) catch { e => return files.handlers.of_account(e) }
+    with_cookie(token, files.accounts.SESSION_SECONDS)
+}
+
+pub fn destroy(req: http.Request) -> http.Response needs { files.services.Accounts, files.services.CookieRules } {
+    if token_in(req) is .Some(token) {
+        files.services.Accounts.log_out(token) catch { e => return files.handlers.of_account(e) }
+    }
+    with_cookie("", 0)
+}
+
+/// Who sent `req`, if they are logged in.
+pub fn current(req: http.Request) -> Option<Me> needs { files.services.Accounts } fails { files.accounts.Error } {
+    let .Some(token) = token_in(req) else { return .None }
+    let .Some(user) = files.services.Accounts.user_of(token)? else { return .None }
+    .Some(Me { username: user.username.clone(), role: user.role.clone() })
+}
+
+/// Sends the browser to another page, also when it is Inertia that asks.
+pub fn redirect(req: http.Request, path: str) -> http.Response {
+    if req.header("X-Inertia") is .Some(_) { return http.Response.empty(409).with_header("X-Inertia-Location", path) }
+    http.Response.empty(303).with_header("Location", path)
+}
+
+fn token_in(req: http.Request) -> Option<str> { http.Cookie.get(req.header("Cookie") ?? "", COOKIE) }
+
+fn with_cookie(token: str, seconds: u64) -> http.Response needs { files.services.CookieRules } {
+    let options = http.CookieOptions { secure: files.services.CookieRules.secure(), max_age: .Some(seconds) }
+    let .Some(cookie) = http.Cookie.format(COOKIE, token, options) else { return files.handlers.problem(500, "failed", "The session can't be saved") }
+    http.Response.no_content().with_header("Set-Cookie", cookie)
+}

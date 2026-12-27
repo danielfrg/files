@@ -1,0 +1,26 @@
+namespace files.handlers.api.folders
+
+const DEFAULT_LIMIT: u64 = 500
+const MAX_LIMIT: u64 = 1000
+
+/// What is in the folder `path`.
+pub fn show(path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response
+    needs { files.services.Files } {
+    let by: files.folders.Sort = match sort ?? "name" {
+        "name" => .Name,
+        "size" => .Size,
+        "modified" => .Modified,
+        "kind" => .Kind,
+        _ => return files.handlers.problem(422, "bad_sort", "Sort by name, size, modified or kind"),
+    }
+    let descending = match order ?? "asc" {
+        "asc" => false,
+        "desc" => true,
+        _ => return files.handlers.problem(422, "bad_order", "The order is asc or desc"),
+    }
+    let query = files.folders.Query {
+        path: (path ?? "/").clone(), sort: by, descending, offset: offset ?? 0, limit: std.num.min(limit ?? DEFAULT_LIMIT, MAX_LIMIT),
+    }
+    let listing = files.services.Files.list(query) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(200, listing).with_header("Cache-Control", "no-store")
+}
