@@ -154,16 +154,13 @@
     font-size: var(--text-sm);
     text-align: start;
   }
-  .window:not(.minimized) {
-    background: color-mix(in oklab, var(--ink) 5%, transparent);
-  }
   .window:hover {
-    background: color-mix(in oklab, var(--ink) 9%, transparent);
+    background: color-mix(in oklab, var(--ink) 5%, transparent);
   }
   .window.active {
     background: color-mix(in oklab, var(--ink) 14%, transparent);
   }
-  /* No color and nothing behind it: it isn't on the desktop. */
+  /* No color: it isn't on the desktop. */
   .window.minimized {
     color: var(--muted);
   }
