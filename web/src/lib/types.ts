@@ -39,6 +39,11 @@ export type Listing = {
   total: number;
 };
 
+export type Match = Pick<Entry, "kind" | "size" | "modified"> & { path: string };
+
+/** `complete` is false when there can be more. */
+export type Found = { matches: Match[]; complete: boolean };
+
 export type TrashItem = {
   id: string;
   name: string;

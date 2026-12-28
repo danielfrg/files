@@ -57,11 +57,10 @@
         type="button"
         class="part"
         aria-current={part.path === path ? "page" : undefined}
-        title={part.name}
-        onclick={() => onvisit(part.path)}>{part.name}</button
+        title={part.path === path ? "Type a path" : part.name}
+        onclick={() => (part.path === path ? (isTyping = true) : onvisit(part.path))}>{part.name}</button
       >
     {/each}
-    <button type="button" class="rest" aria-label="Type a path" onclick={() => (isTyping = true)}></button>
   </nav>
 {/if}
 
@@ -78,11 +77,6 @@
     width: 100%;
     height: var(--size-sm);
   }
-  nav {
-    padding-inline: 2px;
-    border-radius: var(--radius-control);
-    box-shadow: inset 0 0 0 1px var(--line);
-  }
   nav :global(svg) {
     flex: none;
     width: 14px;
@@ -94,7 +88,7 @@
     border: 0;
     background: none;
     box-shadow: none;
-    color: var(--ink);
+    color: var(--muted);
     font: inherit;
     font-size: var(--text-sm);
   }
@@ -110,14 +104,11 @@
   }
   .part[aria-current] {
     flex-shrink: 0.2;
-    font-weight: 500;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
   }
   .part:hover {
     background: color-mix(in oklab, var(--ink) 6%, transparent);
-  }
-  .rest {
-    flex: 1 0 24px;
-    padding: 0;
-    cursor: text;
   }
 </style>

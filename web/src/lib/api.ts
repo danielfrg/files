@@ -1,4 +1,4 @@
-import type { Choice, Grant, Listing, Outcome, Person, Problem, Sort, Token, Transfer, TrashItem, User } from "./types";
+import type { Choice, Found, Grant, Listing, Outcome, Person, Problem, Sort, Token, Transfer, TrashItem, User } from "./types";
 import type { NewUpload } from "./upload";
 
 /** Something the server refused, or `offline` when it didn't answer. */
@@ -31,6 +31,16 @@ export async function listFolder(path: string, options: ListOptions = {}): Promi
   });
   const response = await request(`/api/folders?${query}`, { signal: options.signal });
   return (await response.json()) as Listing;
+}
+
+/** What has `text` in its name, everywhere. */
+export async function searchFiles(text: string): Promise<Found> {
+  return (await (await request(`/api/search?${new URLSearchParams({ text })}`, {})).json()) as Found;
+}
+
+/** The folders on the desktop, in their order. */
+export async function saveDesktop(folders: string[]): Promise<void> {
+  await post("/api/desktop", { folders });
 }
 
 /** Makes the folder, and returns its path. */

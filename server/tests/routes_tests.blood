@@ -54,6 +54,10 @@ layer TestAccounts: files.services.Accounts {
         "files_new ${new.name} ${new.folders[0].path} ${new.expires}"
     }
     fn remove_token(_who: files.permissions.Access, id: i64) fails { files.accounts.Error } { if id != 4 { fail .NotFound } }
+    fn desktop_of(who: files.permissions.Access) -> Option<Vec<str>> fails { files.accounts.Error } { if who.role == "admin" { .Some(["/a"]) } else { .None } }
+    fn save_desktop(_who: files.permissions.Access, folders: [str]) fails { files.accounts.Error } {
+        if folders.len() > 1 { fail .Invalid { message: "Too many" } }
+    }
 }
 
 fn max() -> files.permissions.Access {
@@ -216,6 +220,8 @@ test "with a session there is the desktop" {
         assert home.status == 200
         assert body_of(home).contains("Desktop/Index")
         assert body_of(home).contains(r#""user":{"username":"ada","role":"admin"}"#)
+        assert body_of(home).contains(r#""folders":["/a"]"#)
+        assert body_of(http.call(.Get, "/", "Cookie: files_session=max-token\r\n")).contains(r#""folders":null"#)
         assert home.header("Cache-Control") == .Some("no-store")
         let status = http.call(.Get, "/api/status", SESSION)
         assert status.status == 200
@@ -223,6 +229,15 @@ test "with a session there is the desktop" {
         let login = http.call(.Get, "/login", SESSION)
         assert login.status == 303
         assert login.header("Location") == .Some("/")
+    }
+}
+
+test "people choose the folders on their desktop, and tokens don't" {
+    provide { TestApp } {
+        assert http.call(.Post, "/api/desktop", "$SESSION$JSON", r#"{"folders":["/b"]}"#).status == 204
+        assert http.call(.Post, "/api/desktop", "$SESSION$JSON", r#"{"folders":["/b","/c"]}"#).status == 422
+        assert http.call(.Post, "/api/desktop", "Authorization: Bearer files_ada\r\n$JSON", r#"{"folders":["/b"]}"#).status == 403
+        assert http.call(.Post, "/api/desktop", JSON, r#"{"folders":["/b"]}"#).status == 401
     }
 }
 

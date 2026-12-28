@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight } from "@lucide/svelte";
+  import { ArrowLeft, ChevronRight } from "@lucide/svelte";
   import {
     AlertDialog,
     AlertDialogBackdrop,
@@ -19,7 +19,7 @@
   import Choice from "./Choice.svelte";
   import Folders from "./Folders.svelte";
   import PasswordField from "./PasswordField.svelte";
-  import { foldersText } from "./rights";
+  import { foldersTexts } from "./rights";
 
   let { user }: { user: User } = $props();
 
@@ -93,7 +93,13 @@
 {#if opened}
   {const person = $derived(opened)}
   <form onsubmit={submit}>
-    <h2>{person === "new" ? "New user" : person.username}</h2>
+    <div class="top">
+      <Button data-variant="ghost" class="small" aria-label="Back" title="Back" onclick={() => (opened = undefined)}><ArrowLeft aria-hidden="true" /></Button>
+      <h2>{person === "new" ? "New user" : person.username}</h2>
+      {#if person !== "new" && person.username !== user.username}
+        <Button data-variant="destructive" disabled={isBusy} onclick={() => remove(person)}>Remove user</Button>
+      {/if}
+    </div>
     {#if person === "new"}
       <Field>
         <FieldLabel>Username</FieldLabel>
@@ -111,10 +117,6 @@
     {#if error}<p class="wrong" role="alert">{error}</p>{/if}
     <div class="actions">
       <Button type="submit" data-variant="solid" disabled={isBusy}>{person === "new" ? "Create user" : "Save"}</Button>
-      <Button onclick={() => (opened = undefined)}>Cancel</Button>
-      {#if person !== "new" && person.username !== user.username}
-        <Button class="remove-user" data-variant="destructive" disabled={isBusy} onclick={() => remove(person)}>Remove user</Button>
-      {/if}
     </div>
   </form>
 {:else if problem && !users}
@@ -123,14 +125,18 @@
     <Button onclick={load}>Try again</Button>
   </div>
 {:else if users}
-  <div class="top"><Button onclick={() => open("new")}>New user</Button></div>
-  <ul class="rows">
+  <div class="top">
+    <h2>Users</h2>
+    <Button onclick={() => open("new")}>New user</Button>
+  </div>
+  <ul class="box">
     {#each users as person (person.id)}
       <li>
         <button type="button" onclick={() => open(person)}>
+          <span class="letter" aria-hidden="true">{person.username.slice(0, 1).toUpperCase()}</span>
           <span class="texts">
             <span>{person.username}</span>
-            <span>{person.role === "admin" ? "Admin" : foldersText(person.folders)}</span>
+            {#each person.role === "admin" ? ["Admin"] : foldersTexts(person.folders) as text (text)}<span title={text}>{text}</span>{/each}
           </span>
           <ChevronRight aria-hidden="true" />
         </button>
@@ -156,17 +162,19 @@
 </AlertDialog>
 
 <style>
-  .rows > li {
+  :global(.settings) .box > li {
     padding: 0;
   }
   li > button {
     display: flex;
     flex: 1;
     align-items: center;
+    justify-content: flex-start;
     gap: var(--space-3);
     min-width: 0;
-    height: 60px;
-    padding: 0 var(--space-2);
+    height: auto;
+    min-height: 60px;
+    padding: 0 var(--space-3);
     border: 0;
     border-radius: 0;
     background: none;
@@ -174,16 +182,27 @@
     color: var(--ink);
     font: inherit;
     text-align: start;
+    white-space: normal;
   }
   li > button:hover {
-    background: var(--surface-2);
+    background: color-mix(in oklab, var(--ink) 4%, transparent);
+  }
+  li > button:focus-visible {
+    outline-offset: -2px;
   }
   li > button > :global(svg) {
     flex: none;
     width: 16px;
     color: var(--muted);
   }
-  form :global(.remove-user) {
-    margin-inline-start: auto;
+  .letter {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--tint);
+    font-weight: 600;
   }
 </style>

@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Columns3, Copy, Download, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Scissors, Trash2, Upload } from "@lucide/svelte";
+  import { ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Columns3, Copy, Download, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Monitor, MonitorX, Pencil, RefreshCw, Scissors, Trash2, Upload } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
   import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/svelte/menu";
   import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
   import { onDestroy, tick, untrack } from "svelte";
   import type { AppProps } from "../../desktop/apps";
   import { clipboard } from "../../desktop/clipboard.svelte";
+  import { desktop } from "../../desktop/desktop.svelte";
   import { dragOver, drop, startDrag } from "../../desktop/dragging";
   import { download } from "../../desktop/download";
   import { chosen as picked } from "../../desktop/dropped";
@@ -20,11 +21,11 @@
   import { fileColumns } from "./columns";
   import Details from "./Details.svelte";
   import { Folder } from "./folder.svelte";
-  import FolderTree from "./FolderTree.svelte";
   import { asView, back, current, forward, type History, isIn, isName, join, nameOf, nextOn, parent, replace, trail, visit } from "./history";
   import Items from "./Items.svelte";
   import MenuArea from "./MenuArea.svelte";
   import PathBar from "./PathBar.svelte";
+  import Places from "./Places.svelte";
   import { choose, clear, follow, forMenu, none, type Selection } from "./selection";
   import { clipboardKey, COPY_KEY, CUT_KEY, isFromPointer, isTrashKey, PASTE_KEY, RENAME_KEY, TRASH_KEY } from "./menu";
 
@@ -42,7 +43,6 @@
   /** How those in `folders` are sorted. */
   let sorted = "";
   let selection = $state.raw(none);
-  let tree = $state<FolderTree>();
   const lists = $state<Record<string, Items<Entry> | undefined>>({});
   /** What gets a name: a new folder, or the entry that has this name now. */
   let naming = $state.raw<{ isNew: boolean; name: string }>();
@@ -92,7 +92,7 @@
       folder = folderAt(path);
       known = folder.entries;
       naming = undefined;
-      wanted = arriving ? "" : nextOn(path, last);
+      wanted = arriving ? "" : last ? nextOn(path, last) : (view.wanted ?? "");
       selection = arriving ?? none;
       arriving = undefined;
       last = path;
@@ -161,7 +161,7 @@
   });
 
   function go(history: History) {
-    update({ ...view, history });
+    update({ ...view, history, wanted: undefined });
   }
 
   function open(entry: Entry, at = path) {
@@ -187,7 +187,6 @@
 
   function refresh() {
     for (const one of folders.values()) one.refresh();
-    tree?.refresh();
   }
 
   /** Something changed, in this window or in another one. */
@@ -201,7 +200,6 @@
     for (const [at, one] of folders) {
       if (what.folders.includes(at) || what.paths?.some((gone) => isIn(at, gone))) one.refresh();
     }
-    tree?.change(what);
   }
 
   function startFolder() {
@@ -310,6 +308,8 @@
 
   function act(value: string) {
     if (value === "open" && only) open(only);
+    else if (value === "to-desktop" && only) desktop.add(join(path, only.name));
+    else if (value === "off-desktop" && only) desktop.remove(join(path, only.name));
     else if (value === "download") void downloadChosen();
     else if (value === "upload") askFiles();
     else if (value === "rename") startRename();
@@ -388,6 +388,11 @@
 {#snippet forChosen()}
   <MenuItem value="open" disabled={!only?.openable || (only.kind !== "folder" && !viewOf(only.name))}><FolderOpen aria-hidden="true" />Open</MenuItem>
   <MenuItem value="download"><Download aria-hidden="true" />Download</MenuItem>
+  {#if only?.kind === "folder" && desktop.has(join(path, only.name))}
+    <MenuItem value="off-desktop"><MonitorX aria-hidden="true" />Remove from desktop</MenuItem>
+  {:else if only?.kind === "folder" && only.openable}
+    <MenuItem value="to-desktop"><Monitor aria-hidden="true" />Add to desktop</MenuItem>
+  {/if}
   <MenuItem value="rename" shortcut={RENAME_KEY} disabled={!only}><Pencil aria-hidden="true" />Rename</MenuItem>
   <MenuItem value="cut" shortcut={CUT_KEY}><Scissors aria-hidden="true" />Cut</MenuItem>
   <MenuItem value="copy" shortcut={COPY_KEY}><Copy aria-hidden="true" />Copy</MenuItem>
@@ -483,7 +488,7 @@
       picker.value = "";
     }}
   />
-  <div class="tools">
+  <div class="tools" data-window-bar>
     <Button data-variant="ghost" aria-label="Back" title="Back" disabled={view.history.index === 0} onclick={() => go(back(view.history))}>
       <ArrowLeft aria-hidden="true" />
     </Button>
@@ -508,12 +513,10 @@
       <SegmentedControlItem value="grid" aria-label="Grid" title="Grid"><LayoutGrid aria-hidden="true" /></SegmentedControlItem>
       <SegmentedControlItem value="columns" aria-label="Columns" title="Columns"><Columns3 aria-hidden="true" /></SegmentedControlItem>
     </SegmentedControl>
+    <span class="buttons"></span>
   </div>
   <div class="body">
-    <!-- The columns show the same folders. -->
-    {#if view.view !== "columns"}
-      <div class="tree"><FolderTree bind:this={tree} {path} onvisit={(to) => go(visit(view.history, to))} ondragto={dragOver} ondropto={drop} /></div>
-    {/if}
+    <Places {path} onvisit={(to) => go(visit(view.history, to))} ontrash={() => openWindow("trash", null)} />
     <MenuArea oncontextmenu={aim} disabled={folder.status === "failed"}>
       <div bind:this={panes} class={["panes", { narrow: view.view === "columns" }]}>
         {#each columns as column (column.path)}
@@ -554,7 +557,8 @@
     flex: none;
     align-items: center;
     gap: 2px;
-    padding: 0 var(--space-2) var(--space-2);
+    min-height: 48px;
+    padding: 9px var(--space-2) var(--space-2);
     border-bottom: 1px solid var(--line-faint);
   }
   .tools > :global(:is([data-slot="button"], [data-slot="menu-trigger"])) {
@@ -562,9 +566,13 @@
     height: var(--size-sm);
     padding: 0;
   }
-  .tools > :global(:nth-child(3)),
-  .tools > :global(:nth-child(4)) {
+  .tools > :global(:is([aria-label="Up"], nav, form)) {
     margin-inline-end: 6px;
+  }
+  /* Where the window has its buttons. */
+  .buttons {
+    flex: none;
+    width: calc(var(--window-buttons) + var(--space-1));
   }
   .tools :global([data-slot="segmented-control"]) {
     height: var(--size-sm);
@@ -574,23 +582,6 @@
     display: flex;
     flex: 1;
     min-height: 0;
-  }
-  .tree {
-    flex: none;
-    width: 216px;
-    overflow: auto;
-    border-inline-end: 1px solid var(--line-faint);
-    scrollbar-color: var(--line) transparent;
-    scrollbar-width: thin;
-  }
-  .tree :global([data-slot="tree"]) {
-    width: 100%;
-    border-radius: 0;
-    box-shadow: none;
-    font-size: var(--text-sm);
-  }
-  .tree :global([data-slot="tree-label"]) {
-    height: 30px;
   }
   .panes {
     display: flex;
@@ -637,19 +628,17 @@
     font-size: var(--text-xs);
     font-variant-numeric: tabular-nums;
   }
-  @container files (max-width: 640px) {
-    .tree {
-      display: none;
-    }
-  }
   @container files (max-width: 500px) {
     .tools {
       flex-wrap: wrap;
       row-gap: var(--space-2);
     }
     .tools > :global(:is(nav, form)) {
-      flex-basis: 100%;
+      flex: 1 1 calc(100% - 160px);
       order: 1;
+    }
+    .tools :global([data-slot="segmented-control"]) {
+      order: 2;
     }
     .tools > :global([aria-label="Refresh"]) {
       margin-inline-start: auto;

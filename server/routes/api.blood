@@ -17,6 +17,12 @@ pub service Api {
     @http.request(req)
     fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response
 
+    /// What has `text` in its name, in any case, in the folder `path` and all that is in it. `complete` is false when there
+    /// can be more: it stops after `limit`, at most 1000, and after a few seconds.
+    @http.get(path: "/search", body_plan: .Worker)
+    @http.request(req)
+    fn search(req: http.Request, text: str, path: Option<str>, limit: Option<u64>) -> http.Response
+
     /// Makes the folder `path`.
     @http.post(path: "/folders", body_plan: .Worker, max_body: 65536)
     @http.request(req)
@@ -140,6 +146,11 @@ pub service Api {
     @http.post(path: "/password", body_plan: .Worker, max_body: 65536)
     @http.request(req)
     fn change_password(req: http.Request, input: files.handlers.api.users.NewPassword) -> http.Response
+
+    /// The folders on one's own desktop, in their order, at most 100.
+    @http.post(path: "/desktop", body_plan: .Worker, max_body: 524288)
+    @http.request(req)
+    fn save_desktop(req: http.Request, input: files.handlers.api.desktop.Chosen) -> http.Response
 
     /// One's own tokens, and for an admin those of all.
     @http.get(path: "/tokens", body_plan: .Worker)

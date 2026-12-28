@@ -1,15 +1,30 @@
 import { expect, test } from "vitest";
-import { add, endOf, foldersText, LASTS, tokenText } from "./rights";
+import { add, arranged, endOf, foldersTexts, LASTS, tokenText } from "./rights";
 
-test("folders are named with what may be done in them", () => {
-  expect(foldersText([])).toBe("No folders");
-  expect(foldersText([{ path: "/", write: false }])).toBe("All files (read only)");
+test("folders are named by what may be done in them", () => {
+  expect(foldersTexts([])).toEqual(["No folders"]);
+  expect(foldersTexts([{ path: "/", write: false }])).toEqual(["Read only: All files"]);
   expect(
-    foldersText([
-      { path: "/shows", write: true },
+    foldersTexts([
       { path: "/shows/kept", write: false },
+      { path: "/shows", write: true },
+      { path: "/music", write: true },
     ]),
-  ).toBe("/shows (read and write), /shows/kept (read only)");
+  ).toEqual(["Read and write: /music, /shows", "Read only: /shows/kept"]);
+});
+
+test("a folder comes after the one it is in", () => {
+  const folders = ["/shows/kept/old", "/shows 2", "/shows", "/shows/kept"].map((path) => ({ path, write: false }));
+  expect(arranged(folders).map(({ name, depth }) => [name, depth])).toEqual([
+    ["/shows", 0],
+    ["kept", 1],
+    ["old", 2],
+    ["/shows 2", 0],
+  ]);
+  expect(arranged([{ path: "/a/b", write: false }, { path: "/", write: true }]).map(({ name, depth }) => [name, depth])).toEqual([
+    ["All files", 0],
+    ["/a/b", 1],
+  ]);
 });
 
 test("a folder is there only once", () => {

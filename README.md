@@ -14,6 +14,14 @@ just dev
 Open http://localhost:8091. It shows your home folder. The username and password are in `.env`, which the first
 `just dev` makes. Set `FILES_ROOT` there to show another folder.
 
+## The desktop
+
+Everybody chooses the folders on their own desktop, in the Settings window or with "Add to desktop" in the menu of a
+folder. Until then the first six folders are there. The search in the top bar looks at names in all folders that somebody
+may read, and stops after a few seconds.
+
+The icons of files and folders are from [Phosphor](https://phosphoricons.com) (MIT, `web/src/icons/LICENSE`).
+
 ## Deleting
 
 What is deleted or replaced goes to the folder `.files-trash` in `FILES_ROOT`, and the Trash window puts it back or

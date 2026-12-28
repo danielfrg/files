@@ -1,22 +1,26 @@
 <script lang="ts">
   import { Toast, ToastAction, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/svelte/toast";
-  import { type App, appOf, apps, launchers } from "../../desktop/apps";
+  import { appOf, apps } from "../../desktop/apps";
+  import { nameOf, parent, start } from "../../apps/files/history";
+  import { viewOf } from "../../apps/viewer/view";
   import Conflicts from "../../desktop/Conflicts.svelte";
   import Layout from "../../desktop/Layout.svelte";
+  import { desktop } from "../../desktop/desktop.svelte";
   import { isFromComputer } from "../../desktop/dropped";
+  import Icons from "../../desktop/Icons.svelte";
   import { load, save } from "../../desktop/saved";
   import { transfers } from "../../desktop/transfers.svelte";
   import { uploads } from "../../desktop/uploads.svelte";
   import TopBar from "../../desktop/TopBar.svelte";
-  import Wallpaper from "../../desktop/Wallpaper.svelte";
   import Window, { type Drop } from "../../desktop/Window.svelte";
   import * as manager from "../../desktop/windows";
   import { logOut } from "../../lib/api";
-  import type { User } from "../../lib/types";
+  import type { Match, User } from "../../lib/types";
 
   import { untrack } from "svelte";
 
-  let { user }: { user: User } = $props();
+  /** `folders` are those on the desktop. Null until they are chosen. */
+  let { user, folders }: { user: User; folders: string[] | null } = $props();
 
   let windows = $state.raw(load(apps.map((app) => app.id)));
   let width = $state(innerWidth);
@@ -29,17 +33,38 @@
   const shown = $derived(
     windows.flatMap((window) => {
       const app = appOf(window.app);
-      return app ? [{ window, App: app.component }] : [];
+      return app ? [{ window, App: app.component, hasBar: app.hasBar ?? false }] : [];
     }),
   );
 
   $effect(() => save(windows));
 
-  function open(app: App, data = app.data()) {
-    windows = manager.open(windows, app, data, screen);
+  function open(id: string, data?: unknown) {
+    const app = appOf(id);
+    if (app) windows = manager.open(windows, app, data ?? app.data(), screen);
   }
 
-  $effect(() => untrack(() => transfers.look()));
+  /** Something that was searched for: a file that can't be shown is chosen in its folder. */
+  function openFound({ path, kind }: Match) {
+    if (kind === "folder") open("files", start(path));
+    else if (kind === "file" && viewOf(nameOf(path))) open("viewer", path);
+    else open("files", { ...start(parent(path)), wanted: nameOf(path) });
+  }
+
+  /** There is one Settings window. */
+  function openSettings(tab?: string) {
+    const there = windows.find((window) => window.app === "settings");
+    if (!there) return open("settings", tab);
+    if (tab) windows = manager.change(windows, there.id, { data: tab });
+    windows = manager.focus(windows, there.id);
+  }
+
+  $effect(() =>
+    untrack(() => {
+      transfers.look();
+      void desktop.start(folders);
+    }),
+  );
 
   function choose(id: string) {
     windows = active?.id === id ? manager.minimize(windows, id) : manager.focus(windows, id);
@@ -74,27 +99,28 @@
 
 <Layout>
   <div class="desktop">
-    <TopBar {user} {windows} activeId={active?.id} onopen={open} onchoose={choose} onraise={(id) => (windows = manager.focus(windows, id))} onlogout={leave} />
+    <TopBar
+      {user}
+      {windows}
+      activeId={active?.id}
+      onnew={() => open("files")}
+      onfound={openFound}
+      onsettings={() => openSettings()}
+      onchoose={choose}
+      onraise={(id) => (windows = manager.focus(windows, id))}
+      onlogout={leave}
+    />
     <main bind:clientWidth={width} bind:clientHeight={height}>
-      <Wallpaper />
-      <ul>
-        {#each launchers as app (app.id)}
-          <li>
-            <button type="button" onclick={() => open(app)}>
-              <span><app.icon /></span>
-              {app.name}
-            </button>
-          </li>
-        {/each}
-      </ul>
+      <Icons onopen={(path) => open("files", start(path))} ontrash={() => open("trash")} onchoose={() => openSettings("desktop")} />
       {#if hint}<div class={`hint ${hint}`}></div>{/if}
-      {#each shown as { window, App } (window.id)}
+      {#each shown as { window, App, hasBar } (window.id)}
           <Window
             {window}
             {screen}
             active={window.id === active?.id}
             fullScreen={isPhone}
             layer={window.order}
+            {hasBar}
             onfocus={() => (windows = manager.focus(windows, window.id))}
             onmove={(x, y) => (windows = manager.move(windows, window.id, x, y, screen))}
             onresize={(box) => (windows = manager.resize(windows, window.id, box))}
@@ -110,10 +136,7 @@
               active={window.id === active?.id}
               update={(data) => (windows = manager.change(windows, window.id, { data }))}
               setTitle={(title) => (windows = manager.change(windows, window.id, { title }))}
-              openWindow={(id, data) => {
-                const other = appOf(id);
-                if (other) open(other, data);
-              }}
+              openWindow={open}
             />
           </Window>
       {/each}
@@ -156,42 +179,12 @@
   }
   main {
     position: relative;
+    display: flex;
     /* Windows are above each other in here, and never above the menus of the top bar. */
     isolation: isolate;
     flex: 1;
     min-height: 0;
     overflow: hidden;
-  }
-  ul {
-    position: absolute;
-    display: flex;
-    flex-direction: column;
-    margin: 0;
-    padding: var(--space-4);
-    list-style: none;
-  }
-  li button {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-1);
-    width: 88px;
-    height: auto;
-    padding: var(--space-2);
-    border: 0;
-    border-radius: var(--radius-surface);
-    background: none;
-    box-shadow: none;
-    color: var(--ink);
-    font: inherit;
-    font-size: var(--text-sm);
-  }
-  li button:hover {
-    background: color-mix(in oklab, var(--ink) 7%, transparent);
-  }
-  li span {
-    width: 52px;
-    height: 52px;
   }
   .hint {
     position: absolute;

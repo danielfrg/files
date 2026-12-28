@@ -1,5 +1,6 @@
 // What users and tokens may do, in words.
 import { formatDay } from "../../lib/format";
+import { isIn } from "../files/history";
 import type { Grant, Token } from "../../lib/types";
 
 export const LASTS = [
@@ -18,9 +19,27 @@ export function folderName(path: string): string {
   return path === "/" ? "All files" : path;
 }
 
-export function foldersText(folders: Grant[]): string {
-  if (folders.length === 0) return "No folders";
-  return folders.map(({ path, write }) => `${folderName(path)} (${write ? "read and write" : "read only"})`).join(", ");
+/** A line for what can be written, and one for what can only be read. */
+export function foldersTexts(folders: Grant[]): string[] {
+  if (folders.length === 0) return ["No folders"];
+  const names = (write: boolean) => arranged(folders).flatMap((folder) => (folder.write === write ? folderName(folder.path) : [])).join(", ");
+  return [
+    ["Read and write", names(true)],
+    ["Read only", names(false)],
+  ].flatMap(([right, all]) => (all ? `${right}: ${all}` : []));
+}
+
+/** Each folder after the one it is in, whose rule it changes. `depth` says how many it is in, and `name` how it is called there. */
+export function arranged(folders: Grant[]): (Grant & { name: string; depth: number })[] {
+  const key = (path: string) => (path === "/" ? "" : path.replaceAll("/", "\0"));
+  return [...folders]
+    .sort((a, b) => (key(a.path) < key(b.path) ? -1 : 1))
+    .map((folder) => {
+      const around = folders.filter((other) => other.path !== folder.path && isIn(folder.path, other.path)).map((other) => other.path);
+      const closest = around.reduce((best, path) => (path.length > best.length ? path : best), "");
+      const name = closest && closest !== "/" ? folder.path.slice(closest.length + 1) : folderName(folder.path);
+      return { ...folder, name, depth: around.length };
+    });
 }
 
 /** With `path`, which can only be read at first. */

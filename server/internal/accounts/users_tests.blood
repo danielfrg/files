@@ -161,3 +161,21 @@ test "people see and remove their own tokens, and an admin all" {
         assert tokens(max)?.is_empty()
     }
 }
+
+test "everyone has a desktop of their own" {
+    provide { Fresh } {
+        let _max = two()?
+        let max = user_of(log_in("max", PASSWORD)?)? ?? as_ada()
+        assert desktop_of(max)? == .None
+        save_desktop(max, ["/shows/", "/gone", "/shows"])?
+        assert desktop_of(max)? == .Some(["/shows", "/gone"])
+        assert desktop_of(as_ada())? == .None
+        // Nothing at all is a choice too.
+        save_desktop(max, [])?
+        assert desktop_of(max)? == .Some([])
+        assert failure(try save_desktop(max, ["shows/.."])) == "Invalid"
+        let many: Vec<str> = []
+        for i in 0..101 { many.push("/$i") }
+        assert failure(try save_desktop(max, many)) == "Invalid"
+    }
+}

@@ -13,6 +13,8 @@
     /** Fills the screen and can't be moved. */
     fullScreen: boolean;
     layer: number;
+    /** The app has a title bar of its own. */
+    hasBar: boolean;
     children: Snippet;
     onfocus: () => void;
     onmove: (x: number, y: number) => void;
@@ -32,6 +34,7 @@
     active,
     fullScreen,
     layer,
+    hasBar,
     children,
     onfocus,
     onmove,
@@ -61,8 +64,7 @@
   });
 
   /** Follows the pointer until it is let go. `end` gets whether that was on purpose. */
-  function follow(event: PointerEvent, drag: (event: PointerEvent) => void, end: (done: boolean) => void) {
-    const target = event.currentTarget as HTMLElement;
+  function follow(target: HTMLElement, event: PointerEvent, drag: (event: PointerEvent) => void, end: (done: boolean) => void) {
     const stop = new AbortController();
     const finish = (done: boolean) => {
       stop.abort();
@@ -74,8 +76,16 @@
     target.addEventListener("pointercancel", () => finish(false), stop);
   }
 
+  /** The title bar, when `event` is on it and not on something in it. */
+  function barAt(event: Event): HTMLElement | undefined {
+    const target = event.target as Element;
+    if (fullScreen || target.closest("button, input, [data-slot=segmented-control]")) return undefined;
+    return target.closest<HTMLElement>("[data-window-bar]") ?? undefined;
+  }
+
   function startMove(event: PointerEvent) {
-    if (event.button !== 0 || fullScreen || (event.target as Element).closest("button")) return;
+    const bar = barAt(event);
+    if (event.button !== 0 || !bar) return;
     const start = box;
     const before = window.box;
     // One that fills the screen gets its own size back under the pointer.
@@ -86,6 +96,7 @@
     let isMoving = false;
     let drop: Drop | undefined;
     follow(
+      bar,
       event,
       (now) => {
         if (!isMoving && Math.hypot(now.clientX - event.clientX, now.clientY - event.clientY) < 4) return;
@@ -107,6 +118,7 @@
     if (event.button !== 0) return;
     const start = box;
     follow(
+      event.currentTarget as HTMLElement,
       event,
       (now) => onresize(stretch(start, edge, now.clientX - event.clientX, now.clientY - event.clientY)),
       () => {},
@@ -114,29 +126,25 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <section
   bind:this={section}
   aria-labelledby={`window-${window.id}`}
   tabindex="-1"
-  class={{ active, filled: fullScreen || window.state !== "normal" }}
+  class={{ active, filled: fullScreen || window.state !== "normal", own: hasBar }}
   hidden={window.minimized || (fullScreen && !active)}
   style:left={`${box.x}px`}
   style:top={`${box.y}px`}
   style:width={`${box.width}px`}
   style:height={`${box.height}px`}
   style:z-index={layer}
+  style:--window-buttons={`calc(${fullScreen ? 2 : 3} * var(--window-button) + 9px)`}
   onpointerdowncapture={onfocus}
+  onpointerdown={startMove}
+  ondblclick={(event) => barAt(event) && onmaximize()}
   onfocusin={onfocus}
 >
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="bar"
-    onpointerdown={startMove}
-    ondblclick={(event) => {
-      if (!fullScreen && !(event.target as Element).closest("button")) onmaximize();
-    }}
-  >
+  <div class="bar" data-window-bar={hasBar ? undefined : ""}>
     <h2 id={`window-${window.id}`}>{window.title}</h2>
     <Button data-variant="ghost" aria-label="Minimize" title="Minimize" onclick={onminimize}><Minus aria-hidden="true" /></Button>
     {#if !fullScreen}
@@ -162,10 +170,13 @@
 
 <style>
   section {
+    --window-radius: 12px;
+    --window-button: var(--size-sm);
+
     position: absolute;
     display: flex;
     flex-direction: column;
-    border-radius: var(--radius-surface);
+    border-radius: var(--window-radius);
     background: var(--surface-1);
     box-shadow: var(--shadow-2);
     outline: none;
@@ -183,14 +194,33 @@
     display: flex;
     flex: none;
     align-items: center;
-    height: 40px;
-    padding-inline: var(--space-4) 5px;
+    height: 48px;
+    padding-inline: var(--space-4) 9px;
+  }
+  section :global([data-window-bar]) {
     touch-action: none;
     user-select: none;
   }
+  /* Only its buttons are drawn, on top of the bar of the app. */
+  .own > .bar {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    right: 0;
+    padding-inline-start: 0;
+  }
+  .own h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .own > .content {
+    border-radius: var(--window-radius);
+  }
   .bar :global(button) {
-    width: var(--size-sm);
-    height: var(--size-sm);
+    width: var(--window-button);
+    height: var(--window-button);
     padding: 0;
     color: var(--muted);
   }
@@ -217,12 +247,13 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
-    border-radius: 0 0 var(--radius-surface) var(--radius-surface);
+    border-radius: 0 0 var(--window-radius) var(--window-radius);
   }
   .filled .content {
     border-radius: 0;
   }
   .edge {
+    z-index: 2;
     position: absolute;
     touch-action: none;
   }
@@ -274,12 +305,8 @@
     cursor: nwse-resize;
   }
   @media (pointer: coarse) {
-    .bar {
-      height: 44px;
-    }
-    .bar :global(button) {
-      width: var(--size-lg);
-      height: var(--size-lg);
+    section {
+      --window-button: var(--size-lg);
     }
   }
 </style>

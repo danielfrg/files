@@ -25,6 +25,7 @@
 </script>
 
 <form onsubmit={submit}>
+  <div class="top"><h2>Password</h2></div>
   <PasswordField label="Current password" autocomplete="current-password" bind:value={current} required />
   <PasswordField label="New password" autocomplete="new-password" bind:value={password} required />
   <p>Your other sessions and all your tokens end.</p>

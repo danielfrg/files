@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ArrowLeft } from "@lucide/svelte";
   import {
     AlertDialog,
     AlertDialogBackdrop,
@@ -15,11 +16,12 @@
   import { untrack } from "svelte";
   import { failed } from "../../desktop/notices";
   import { createToken, listTokens, removeToken } from "../../lib/api";
+  import Icon from "../../icons/Icon.svelte";
   import type { Grant, Token, User } from "../../lib/types";
   import Choice from "./Choice.svelte";
   import CopyField from "./CopyField.svelte";
   import Folders from "./Folders.svelte";
-  import { endOf, foldersText, LASTS, tokenText } from "./rights";
+  import { endOf, foldersTexts, LASTS, tokenText } from "./rights";
 
   let { user }: { user: User } = $props();
 
@@ -81,7 +83,10 @@
 
 {#if page === "new"}
   <form onsubmit={submit}>
-    <h2>New token</h2>
+    <div class="top">
+      <Button data-variant="ghost" class="small" aria-label="Back" title="Back" onclick={() => (page = "list")}><ArrowLeft aria-hidden="true" /></Button>
+      <h2>New token</h2>
+    </div>
     <Field>
       <FieldLabel>Name</FieldLabel>
       <Input bind:value={name} maxlength={64} autocomplete="off" autofocus required />
@@ -94,7 +99,6 @@
     {#if error}<p class="wrong" role="alert">{error}</p>{/if}
     <div class="actions">
       <Button type="submit" data-variant="solid" disabled={isBusy}>Create token</Button>
-      <Button onclick={() => (page = "list")}>Cancel</Button>
     </div>
   </form>
 {:else if page === "made"}
@@ -105,7 +109,7 @@
       page = "list";
     }}
   >
-    <h2>{name}</h2>
+    <div class="top"><h2>{name}</h2></div>
     <p>Copy the token now. It isn't shown again.</p>
     <CopyField label="Token" value={made} />
     <CopyField label="MCP address" value={`${location.origin}/mcp`} />
@@ -117,16 +121,20 @@
     <Button onclick={load}>Try again</Button>
   </div>
 {:else if tokens}
-  <div class="top"><Button onclick={begin}>New token</Button></div>
+  <div class="top">
+    <h2>Tokens</h2>
+    <Button onclick={begin}>New token</Button>
+  </div>
   {#if tokens.length === 0}
     <div class="message"><p>No tokens</p></div>
   {:else}
-    <ul class="rows">
+    <ul class="box">
       {#each tokens as token (token.id)}
         <li>
+          <Icon shape="key" />
           <div class="texts">
             <span>{token.username === user.username ? token.name : `${token.name} (${token.username})`}</span>
-            <span title={foldersText(token.folders)}>{foldersText(token.folders)}</span>
+            {#each foldersTexts(token.folders) as text (text)}<span title={text}>{text}</span>{/each}
             <span>{tokenText(token, Date.now())}</span>
           </div>
           <Button aria-label={`Remove ${token.name}`} onclick={() => remove(token)}>Remove</Button>

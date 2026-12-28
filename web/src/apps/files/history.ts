@@ -4,7 +4,14 @@ import type { Sort } from "../../lib/types";
 export type History = { paths: string[]; index: number };
 
 /** What a window remembers. */
-export type View = { history: History; sort: Sort; descending: boolean; view: "list" | "grid" | "columns" };
+export type View = {
+  history: History;
+  sort: Sort;
+  descending: boolean;
+  view: "list" | "grid" | "columns";
+  /** The name of what is chosen when the window opens. */
+  wanted?: string;
+};
 
 const MOST = 100;
 

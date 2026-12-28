@@ -1,0 +1,23 @@
+/// The folders that somebody has on their desktop.
+namespace files.accounts
+
+/// In their order. None until they choose.
+pub fn desktop_of(who: files.permissions.Access) -> Option<Vec<str>> needs { sql.Db } fails { Error } {
+    let saved = sql"SELECT desktop FROM users WHERE id = ${who.user_id}".scalar_opt<str>() catch { e => fail storage(e) }
+    let .Some(text) = saved else { fail .NotFound }
+    if text.is_empty() { return .None }
+    let folders: Option<Vec<str>> = try std.json.decode<Vec<str>>(text)
+    folders
+}
+
+/// Doesn't look whether they are there: a disk can be away for a while. Opening one says what is wrong with it.
+pub fn save_desktop(who: files.permissions.Access, folders: [str]) needs { sql.Db } fails { Error } {
+    if folders.len() > MAX_FOLDERS { fail .Invalid { message: "At most $MAX_FOLDERS folders" } }
+    let all: Vec<str> = []
+    for folder in folders {
+        let path = files.paths.clean(folder) catch { _ => fail Error.Invalid { message: "$folder isn't a path" } }
+        if !all.contains(path) { all.push(path) }
+    }
+    let changed = sql"UPDATE users SET desktop = ${std.json.encode(all)} WHERE id = ${who.user_id}".exec() catch { e => fail storage(e) }
+    if changed == 0 { fail .NotFound }
+}

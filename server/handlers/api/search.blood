@@ -1,0 +1,13 @@
+namespace files.handlers.api.search
+
+const DEFAULT_LIMIT: u64 = 50
+const MAX_LIMIT: u64 = 1000
+
+/// What has `text` in its name, in the folder `path` and all that is in it.
+pub fn show(req: http.Request, text: str, path: Option<str>, limit: Option<u64>) -> http.Response needs { files.services.Files, files.services.Accounts } {
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    if text.trim().is_empty() { return files.handlers.problem(422, "no_text", "Say what to look for") }
+    let query = files.search.Query { path: (path ?? "/").clone(), text: text.clone(), limit: std.num.min(limit ?? DEFAULT_LIMIT, MAX_LIMIT) }
+    let results = files.services.Files.find(who, query) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(200, results).with_header("Cache-Control", "no-store")
+}

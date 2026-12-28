@@ -77,6 +77,11 @@ fn check_member(root: str, max: str) needs { http.App, std.sys.Fs } {
     assert body_of(trashed).contains("not_yours") && body_of(trashed).contains("not_found")
     assert (try std.sys.Fs.stat("$root/shows/kept/a.txt")) is .Ok(_)
     assert (try std.sys.Fs.stat("$root/private/b.txt")) is .Ok(_)
+    let found = body_of(http.call(.Get, "/api/search?text=.TXT", max))
+    assert found.contains("/shows/film.txt") && !found.contains("b.txt") && found.contains(r#""complete":true"#)
+    assert body_of(http.call(.Get, "/api/search?text=.txt&limit=1", max)).contains(r#""complete":false"#)
+    assert http.call(.Get, "/api/search?text=b&path=%2Fprivate", max).status == 404
+    assert http.call(.Get, "/api/search?text=%20", max).status == 422
     assert http.call(.Get, "/api/users", max).status == 403
     assert post(max, "/api/trash/empty", r#"{"until":12}"#) == 403
     assert post(max, "/api/users/2", r#"{"role":"admin","folders":[]}"#) == 403

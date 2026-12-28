@@ -4,9 +4,8 @@
   import { Field, FieldLabel } from "@ui-sdk/svelte/field";
   import { Input } from "@ui-sdk/svelte/input";
   import { PasswordInput, PasswordInputControl, PasswordInputToggle } from "@ui-sdk/svelte/password-input";
-  import FilesIcon from "../../apps/files/FilesIcon.svelte";
   import Layout from "../../desktop/Layout.svelte";
-  import Wallpaper from "../../desktop/Wallpaper.svelte";
+  import Icon from "../../icons/Icon.svelte";
   import { logIn } from "../../lib/api";
 
   let error = $state("");
@@ -31,9 +30,8 @@
 
 <Layout>
   <main>
-    <Wallpaper />
     <form onsubmit={submit}>
-      <h1><span><FilesIcon /></span>Files</h1>
+      <h1><Icon shape="folder" />Files</h1>
       <Field name="username">
         <FieldLabel>Username</FieldLabel>
         <Input name="username" autocomplete="username" autocapitalize="none" spellcheck={false} autofocus required />
@@ -70,20 +68,18 @@
     gap: var(--space-4);
     width: min(100%, 340px);
     padding: var(--space-6) var(--space-6) 28px;
-    border-radius: var(--radius-surface);
+    border-radius: 12px;
     background: var(--surface-1);
     box-shadow: var(--shadow-3);
   }
   h1 {
+    --icon-size: 28px;
+
     display: flex;
     align-items: center;
     gap: var(--space-2);
     font-size: var(--text-lg);
     font-weight: 600;
-  }
-  h1 span {
-    display: flex;
-    width: 28px;
   }
   /* In the space there is anyway, so nothing moves when it comes. */
   p {

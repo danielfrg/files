@@ -50,8 +50,10 @@ Svelte 5, Inertia and TypeScript. In `web/src/`:
 
 - `pages/`: one component per page, named by the handlers (`Desktop/Index`)
 - `desktop/`: the windows, the top bar with the transfers, what is copied or dragged, and `apps.ts`, the list of apps. A new app is
-  an entry there. `uploads.svelte.ts` is what this tab sends to the server
+  an entry there, and one with `hasBar` draws its own title bar, with `data-window-bar` where it can be dragged.
+  `desktop.svelte.ts` has the folders on the desktop, which are also the places in Files. `uploads.svelte.ts` is what this tab sends to the server
 - `apps/`: a folder for each app
+- `icons/`: the filled Phosphor icons for files, folders and apps. Buttons and menus have Lucide icons
 - `lib/`: helpers, `changes.ts`, which tells the other windows what changed, and `types.ts`, which mirrors what the API answers
 - `design-system/`: the theme, synced. Never edit it here: change it in the design system and sync it
 

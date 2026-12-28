@@ -1,0 +1,11 @@
+/// The folders on one's own desktop. The page itself has them, so this only saves them.
+namespace files.handlers.api.desktop
+
+@derive(std.Json, Eq, Show)
+pub struct Chosen { folders: Vec<str> }
+
+pub fn save(req: http.Request, input: Chosen) -> http.Response needs { files.services.Accounts } {
+    let who = files.handlers.person(req) catch { e => return e.answer }
+    files.services.Accounts.save_desktop(who, input.folders) catch { e => return files.handlers.of_account(e) }
+    http.Response.no_content()
+}

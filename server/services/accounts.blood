@@ -17,6 +17,9 @@ pub shareable service Accounts {
     fn tokens(who: files.permissions.Access) -> Vec<files.accounts.Token> fails { files.accounts.Error }
     fn add_token(who: files.permissions.Access, new: files.accounts.NewToken) -> str fails { files.accounts.Error }
     fn remove_token(who: files.permissions.Access, id: i64) fails { files.accounts.Error }
+    /// The folders on their desktop. None until they choose.
+    fn desktop_of(who: files.permissions.Access) -> Option<Vec<str>> fails { files.accounts.Error }
+    fn save_desktop(who: files.permissions.Access, folders: [str]) fails { files.accounts.Error }
 }
 
 pub layer Accounts.Live: Accounts
@@ -56,6 +59,12 @@ pub layer Accounts.Live: Accounts
     }
     fn remove_token(who: files.permissions.Access, id: i64) fails { files.accounts.Error } {
         provide { files.database.Shared } { files.accounts.remove_token(who, id)? }
+    }
+    fn desktop_of(who: files.permissions.Access) -> Option<Vec<str>> fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.desktop_of(who)? }
+    }
+    fn save_desktop(who: files.permissions.Access, folders: [str]) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.save_desktop(who, folders)? }
     }
 }
 

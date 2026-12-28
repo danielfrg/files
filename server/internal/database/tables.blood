@@ -1,7 +1,7 @@
 namespace files.database
 
 /// All the tables, in the order they were added. One that was released never changes: add another.
-pub const TABLES: [sql.Migration; 5] = [
+pub const TABLES: [sql.Migration; 6] = [
     // `name_key` is the name in lowercase: two names can't differ only in that.
     sql.Migration { version: 1, name: "accounts", up: """
         CREATE TABLE users (
@@ -110,5 +110,9 @@ pub const TABLES: [sql.Migration; 5] = [
         ALTER TABLE transfers ADD COLUMN token TEXT NOT NULL DEFAULT '';
         -- Where it really was, with the links followed. Empty for what was deleted before this: only admins get to see that.
         ALTER TABLE trash ADD COLUMN place TEXT NOT NULL DEFAULT '';
+    """ },
+    // The folders on somebody's desktop, as JSON. Empty until they choose.
+    sql.Migration { version: 6, name: "desktop", up: """
+        ALTER TABLE users ADD COLUMN desktop TEXT NOT NULL DEFAULT '';
     """ },
 ]
