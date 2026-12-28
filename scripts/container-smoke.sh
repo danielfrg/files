@@ -24,6 +24,29 @@ cookie=$(curl --fail --silent --show-error --output /dev/null --dump-header - --
 curl --fail --silent --show-error --header "Cookie: $cookie" "$address/api/folders?path=/" | grep --quiet '"name":"hello.txt"'
 echo "ok: it logs in and lists a folder"
 
+ask() { curl --fail --silent --show-error --max-time 60 --header "Cookie: $cookie" "$@"; }
+id_of() { sed -n 's/.*"id":"\([^"]*\)".*/\1/p'; }
+here=$(mktemp -d)
+head -c 9000000 /dev/urandom > "$here/film"
+split -b 4194304 "$here/film" "$here/part-"
+upload=$(ask --json '{"folder":"/","name":"film","size":9000000}' "$address/api/uploads" | id_of)
+offset=0
+for part in "$here"/part-*; do
+    ask --output /dev/null --header 'Content-Type: application/octet-stream' --data-binary "@$part" "$address/api/uploads/$upload/parts?offset=$offset"
+    offset=$((offset + $(wc -c < "$part")))
+done
+ask --output /dev/null --json '{}' "$address/api/uploads/$upload/finish"
+[ "$(ask "$address/api/files?path=/hello.txt")" = hello ]
+download=$(ask --json '{"paths":["/film"]}' "$address/api/downloads" | id_of)
+ask --output "$here/back" "$address/api/downloads/$download"
+cmp "$here/film" "$here/back"
+download=$(ask --json '{"paths":["/film","/hello.txt"]}' "$address/api/downloads" | id_of)
+ask --output "$here/files.zip" "$address/api/downloads/$download"
+unzip -tq "$here/files.zip"
+[ "$(unzip -p "$here/files.zip" hello.txt)" = hello ]
+rm -r "$here"
+echo "ok: it takes a file, and gives it back"
+
 docker stop --time 10 "$name" >/dev/null
 code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 [ "$code" = 0 ] || { echo "stopped with $code"; docker logs "$name"; exit 1; }
