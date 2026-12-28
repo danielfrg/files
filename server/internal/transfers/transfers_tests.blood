@@ -248,8 +248,8 @@ test "emptying the trash deletes what was in it, and nothing that came later" {
         with_root { root =>
             assert (try empty_trash(std.i64.MAX, "ada")) is .Err(.NotFound)
             let _gone = files.trash.put(root, ["/film.mkv", "/shows"], "ada")
+            let _ = sql"UPDATE trash SET deleted_at = deleted_at - 1000".exec()?
             let until = files.trash.list(0, 1)?.items[0].deleted
-            std.sys.Clock.sleep(std.time.millis(3))
             let _gone = files.trash.put(root, ["/link"], "ada")
             let made = empty_trash(until, "ada")?
             assert (made.kind, made.count) == ("erase", 2)
