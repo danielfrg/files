@@ -5,9 +5,12 @@ const SLOW_MS: i64 = 2000
 
 /// Listing `/slow` takes two seconds.
 layer SlowFiles: files.services.Files {
-    fn create_folder(_path: str) -> str fails { files.paths.Error } { fail .Failed }
-    fn rename(_path: str, _name: str) -> str fails { files.paths.Error } { fail .Failed }
-    fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
+    fn create_folder(_who: files.permissions.Access, _path: str) -> str fails { files.paths.Error } { fail .Failed }
+    fn rename(_who: files.permissions.Access, _path: str, _name: str) -> str fails { files.paths.Error } { fail .Failed }
+    fn find(_who: files.permissions.Access, _query: files.search.Query) -> files.search.Results fails { files.paths.Error } { fail .Failed }
+    fn describe(_who: files.permissions.Access, _path: str) -> files.search.Properties fails { files.paths.Error } { fail .Failed }
+    fn place_to_give(_path: str) -> str fails { files.paths.Error } { fail .Failed }
+    fn list(_who: files.permissions.Access, query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
         if query.path == "/slow" { wait_ms(SLOW_MS.to_u64()) }
         files.folders.Listing { path: query.path.clone(), entries: [], total: 0 }
     }

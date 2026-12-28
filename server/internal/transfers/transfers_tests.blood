@@ -1,6 +1,11 @@
 namespace files.transfers
 
-bundle Fresh = { std.sys.Host, sql.sqlite.Memory, Queue.Live }
+/// Whoever started it may do everything.
+layer EveryRight: Rights {
+    fn of(username: str, _token_id: i64) -> Option<files.permissions.Access> fails { files.accounts.Error } { .Some(files.permissions.Access.all(username)) }
+}
+
+bundle Fresh = { std.sys.Host, sql.sqlite.Memory, Queue.Live, EveryRight }
 
 /// Runs `f` with a new folder and an empty database. In it: `film.mkv` ("film"), `shows/one/a` ("a"), `shows/b` ("b"),
 /// `link` to `film.mkv`, and the folder `to`.
@@ -45,14 +50,14 @@ const BEFORE: str = "film.mkv=film link>film.mkv shows/ shows/b=b shows/one/ sho
 
 /// Does it, and returns how it ended.
 fn does(root: str, kind: Kind, paths: [str], target: str, choice: Choice) -> Transfer
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { files.paths.Error } {
-    let made = create(root, kind, paths, target, choice, "ada")?
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Rights } fails { files.paths.Error } {
+    let made = create(root, kind, paths, target, choice, files.permissions.Access.all("ada"))?
     assert run(root, made.id) is .Ok(_)
     show(made.id)?
 }
 
-fn refused(root: str, paths: [str], target: str) -> str needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } {
-    let _made = create(root, .Copy, paths, target, .Ask, "ada") catch { e => return error_word(e) }
+fn refused(root: str, paths: [str], target: str) -> str needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue, Rights } {
+    let _made = create(root, .Copy, paths, target, .Ask, files.permissions.Access.all("ada")) catch { e => return error_word(e) }
     "taken"
 }
 
@@ -246,12 +251,12 @@ test "only what went wrong is tried again" {
 test "emptying the trash deletes what was in it, and nothing that came later" {
     provide { Fresh } {
         with_root { root =>
-            assert (try empty_trash(std.i64.MAX, "ada")) is .Err(.NotFound)
+            assert (try empty_trash(std.i64.MAX, files.permissions.Access.all("ada"))) is .Err(.NotFound)
             let _gone = files.trash.put(root, ["/film.mkv", "/shows"], "ada")
             let _ = sql"UPDATE trash SET deleted_at = deleted_at - 1000".exec()?
             let until = files.trash.list(0, 1)?.items[0].deleted
             let _gone = files.trash.put(root, ["/link"], "ada")
-            let made = empty_trash(until, "ada")?
+            let made = empty_trash(until, files.permissions.Access.all("ada"))?
             assert (made.kind, made.count) == ("erase", 2)
             assert run(root, made.id) is .Ok(_)
             assert (show(made.id)?.status, show(made.id)?.done_files) == ("done", 2)
@@ -269,16 +274,16 @@ test "those that ended can be forgotten" {
         with_conflicts { root =>
             assert does(root, .Copy, ["/link"], "/to", .Ask)?.status == "done"
             let asks = does(root, .Copy, ["/film.mkv"], "/to", .Ask)?
-            assert list()?.len() == 2
+            assert list(files.permissions.Access.all("ada"))?.len() == 2
             // What needs something comes first.
-            assert list()?[0].id == asks.id
-            clear()
-            assert list()?.len() == 1
+            assert list(files.permissions.Access.all("ada"))?[0].id == asks.id
+            clear(files.permissions.Access.all("ada"))
+            assert list(files.permissions.Access.all("ada"))?.len() == 1
             cancel(asks.id)?
             assert (try cancel(asks.id)) is .Err(.NotFound)
             assert (try answer(asks.id, .None, .Skip)) is .Err(.NotFound)
-            clear()
-            assert list()?.is_empty()
+            clear(files.permissions.Access.all("ada"))
+            assert list(files.permissions.Access.all("ada"))?.is_empty()
             assert sql"SELECT count(*) FROM transfer_items".scalar<i64>()? == 0
         }?
     }

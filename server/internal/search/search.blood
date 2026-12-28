@@ -1,0 +1,129 @@
+/// Looking for names, and adding up what is in a folder. Both can take for ever on a large disk, so they stop after a
+/// while and say so.
+namespace files.search
+
+const MOST_NS: u64 = 5_000_000_000
+
+/// `text` is a part of the name, in any case.
+pub struct Query { path: str, text: str, limit: u64 }
+
+@derive(std.Json, Eq, Show)
+pub struct Match { path: str, kind: str, size: u64, modified: i64 }
+
+/// `complete` is false when there can be more.
+@derive(std.Json, Eq, Show)
+pub struct Results { matches: Vec<Match>, complete: bool }
+
+@derive(std.Json, Eq, Show)
+pub struct Properties {
+    path: str,
+    /// `folder`, `file` or `other`.
+    kind: str,
+    /// Of a folder, all that is in it.
+    size: u64,
+    /// Milliseconds since 1970.
+    modified: i64,
+    /// Whether who asks may change it.
+    writable: bool,
+    files: u64,
+    folders: u64,
+    /// `false` when it took too long to count all.
+    complete: bool,
+}
+
+/// A folder that has to be looked at: where it really is, and its path for people.
+struct Folder { place: str, path: str }
+
+/// Something that was found in one.
+struct Found { name: str, place: str, path: str, kind: std.sys.FileKind }
+
+/// The folders at the top come first. Links to folders aren't followed: they could lead in circles.
+pub fn find(root: str, who: files.permissions.Access, query: Query) -> Results needs { std.sys.Fs, std.sys.Clock } fails { files.paths.Error } {
+    let text = std.text.lower(query.text.trim())
+    if text.is_empty() { fail .BadName }
+    let (top, first) = start(root, who, query.path)?
+    let until = std.sys.Clock.now() + MOST_NS
+    let folders: Vec<Folder> = [first]
+    let next = 0u64
+    let matches: Vec<Match> = []
+    while next < folders.len() {
+        let inside = entries(who, top, folders[next]) catch { e => {
+            // Only the folder that was asked for has to be there.
+            if next == 0 { fail e }
+            next += 1
+            continue
+        } }
+        next += 1
+        for found in inside {
+            if std.sys.Clock.now() > until { return Results { matches, complete: false } }
+            if std.text.lower(found.name).contains(text) {
+                if matches.len() >= query.limit { return Results { matches, complete: false } }
+                if (try std.sys.Fs.stat(found.place)) is .Ok(stat) {
+                    matches.push(Match { path: found.path.clone(), kind: word(found.kind), size: size_of(stat), modified: stat.modified.ns / 1_000_000 })
+                }
+            }
+            if found.kind is .Dir { folders.push(Folder { place: found.place.clone(), path: found.path.clone() }) }
+        }
+    }
+    Results { matches, complete: true }
+}
+
+pub fn describe(root: str, who: files.permissions.Access, path: str) -> Properties needs { std.sys.Fs, std.sys.Clock } fails { files.paths.Error } {
+    let (top, first) = start(root, who, path)?
+    let stat = std.sys.Fs.stat(first.place) catch { e => fail files.paths.from_io(e) }
+    let about = Properties {
+        path: first.path.clone(), kind: word(stat.kind), size: size_of(stat), modified: stat.modified.ns / 1_000_000,
+        writable: who.may(.Write, files.access.from_root(top, first.place)), files: 0, folders: 0, complete: true,
+    }
+    if !(stat.kind is .Dir) { return about }
+    let until = std.sys.Clock.now() + MOST_NS
+    let folders: Vec<Folder> = [first]
+    let next = 0u64
+    while next < folders.len() {
+        // One that can't be read isn't counted, and then it isn't all.
+        let inside = entries(who, top, folders[next]) catch { _ => {
+            about.complete = false
+            next += 1
+            continue
+        } }
+        next += 1
+        for found in inside {
+            if std.sys.Clock.now() > until {
+                about.complete = false
+                return about
+            }
+            if found.kind is .Dir {
+                about.folders += 1
+                folders.push(Folder { place: found.place.clone(), path: found.path.clone() })
+            } else {
+                about.files += 1
+                if (try std.sys.Fs.stat(found.place)) is .Ok(stat) { about.size += size_of(stat) }
+            }
+        }
+    }
+    about
+}
+
+/// The root, and where to begin.
+fn start(root: str, who: files.permissions.Access, path: str) -> (str, Folder) needs { std.sys.Fs } fails { files.paths.Error } {
+    let path = files.paths.clean(path)?
+    let place = files.paths.real(root, path) catch { e => fail files.access.hide(who, path, e) }
+    let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+    if !files.access.sees(who, top, place) { fail .NotFound }
+    (top, Folder { place, path })
+}
+
+/// What `who` may see in a folder.
+fn entries(who: files.permissions.Access, top: str, folder: Folder) -> Vec<Found> needs { std.sys.Fs } fails { files.paths.Error } {
+    let all: Vec<Found> = []
+    for item in std.sys.Fs.list(folder.place) catch { std.sys.IoError { kind: .NotDir, .. } => fail .NotFolder, e => fail files.paths.from_io(e) } {
+        let place = files.paths.join(folder.place, item.name)
+        if !files.paths.is_open(top, place) || !files.access.sees(who, top, place) { continue }
+        all.push(Found { name: item.name.clone(), place, path: files.paths.join(folder.path, item.name), kind: item.kind })
+    }
+    all
+}
+
+fn size_of(stat: std.sys.Stat) -> u64 { if stat.kind is .File { stat.len } else { 0 } }
+
+fn word(kind: std.sys.FileKind) -> str { match kind { .Dir => "folder", .File => "file", .Symlink => "link", .Other => "other" } }

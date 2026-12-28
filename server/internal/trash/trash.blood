@@ -73,6 +73,21 @@ pub fn put(root: str, paths: [str], username: str) -> Vec<Moved>
     moved
 }
 
+/// The same, for what `who` may delete.
+pub fn put_as(root: str, who: files.permissions.Access, paths: [str]) -> Vec<Moved>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } {
+    if who.has_everything() { return put(root, paths, who.username) }
+    let moved: Vec<Moved> = []
+    for path in paths {
+        if (try files.access.check_change(root, who, path)) is .Err(e) {
+            moved.push(Moved { id: "", path: path.clone(), error: .Some(e) })
+        } else {
+            for one in move put(root, [path.clone()], who.username) { moved.push(move one) }
+        }
+    }
+    moved
+}
+
 /// Looks at what is at `path`, and makes a place for it in the trash.
 fn prepare(root: str, path: str, username: str) -> Item
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { files.paths.Error } {
@@ -125,6 +140,36 @@ pub fn list(offset: u64, limit: u64) -> Trashed needs { sql.Db } fails { files.p
     """.query_as<Item>() catch { _ => fail .Failed }
     let total = sql"SELECT count(*) FROM trash".scalar<i64>() catch { _ => fail .Failed }
     Trashed { items, total }
+}
+
+/// The same, with only what `who` may know of.
+pub fn list_as(root: str, who: files.permissions.Access, offset: u64, limit: u64) -> Trashed needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
+    if who.has_everything() { return list(offset, limit)? }
+    let seen: Vec<Item> = []
+    for item in list(0, std.u64.MAX)?.items { if files.access.sees_deleted(root, who, item.path) { seen.push(item.clone()) } }
+    let start = std.num.min(offset, seen.len())
+    let end = start + std.num.min(limit, seen.len() - start)
+    Trashed { items: seen[start..end].to_vec(), total: seen.len().to_i64() }
+}
+
+/// Puts back what `who` may change there. Says for each, in the same order, how it went.
+pub fn restore_as(root: str, who: files.permissions.Access, ids: [str]) -> Vec<Moved> needs { std.sys.Fs, sql.Db } {
+    if who.has_everything() { return restore(root, ids) }
+    let moved: Vec<Moved> = []
+    for id in ids {
+        let allowed = try {
+            let place = sql"SELECT path FROM trash WHERE id = $id".scalar_opt<str>() catch { _ => fail files.paths.Error.Failed }
+            let .Some(path) = place else { fail files.paths.Error.NotFound }
+            if !files.access.sees_deleted(root, who, path) { fail files.paths.Error.NotFound }
+            files.access.check_restore(root, who, path)?
+        }
+        if allowed is .Err(e) {
+            moved.push(Moved { id: id.clone(), path: "", error: .Some(e) })
+        } else {
+            for one in move restore(root, [id.clone()]) { moved.push(move one) }
+        }
+    }
+    moved
 }
 
 /// Puts what has these ids back where it was. Says for each, in the same order, how it went.

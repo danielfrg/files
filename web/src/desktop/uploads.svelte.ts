@@ -248,6 +248,7 @@ export class Uploads {
       kind: "upload",
       status: this.#statusOf(batch),
       username: "",
+      token: "",
       target: batch.target,
       name: batch.name,
       count: batch.count,

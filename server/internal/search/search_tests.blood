@@ -1,0 +1,65 @@
+namespace files.search
+
+/// In the root: `shows/Film one.mkv` (4 bytes), `shows/deep/film two` (3), `secret/film` (6), `shows/loop`, a link to `shows`.
+fn with_root(f: |str| -> () from { f } fails E) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("search")?
+    defer dir.close_quiet()
+    let root = "${dir.path()}/root"
+    std.sys.Fs.make_dir_all("$root/shows/deep")?
+    std.sys.Fs.make_dir_all("$root/secret")?
+    std.sys.Fs.make_dir_all("$root/${files.paths.TRASH}/x")?
+    std.sys.write_text("$root/shows/Film one.mkv", "1234")?
+    std.sys.write_text("$root/shows/deep/film two", "123")?
+    std.sys.write_text("$root/secret/film", "123456")?
+    std.sys.write_text("$root/${files.paths.TRASH}/x/film", "gone")?
+    std.sys.Fs.symlink("../shows", "$root/shows/loop")?
+    f(root)?
+}
+
+fn max() -> files.permissions.Access {
+    files.permissions.Access {
+        user_id: 2, username: "max", role: "member", token_id: 0, token: "", limits: [[files.permissions.Grant { path: "/shows/deep", write: false }]],
+    }
+}
+
+fn found(root: str, who: files.permissions.Access, path: str, text: str, limit: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let results = find(root, who, Query { path: path.clone(), text: text.clone(), limit }) catch { e => return "$e".replace("Error.", "") }
+    let paths: Vec<str> = []
+    for one in results.matches { paths.push(one.path.clone()) }
+    if !results.complete { paths.push("...") }
+    std.text.join(paths, " | ")
+}
+
+test "names are found in any case, and only by those who may see them" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            let ada = files.permissions.Access.all("ada")
+            assert found(root, ada, "/", "FILM", 10) == "/secret/film | /shows/Film one.mkv | /shows/deep/film two"
+            assert found(root, ada, "/", "film", 2) == "/secret/film | /shows/Film one.mkv | ..."
+            assert found(root, ada, "/shows/deep", "film", 10) == "/shows/deep/film two"
+            assert found(root, ada, "/", "nothing", 10) == ""
+            assert found(root, ada, "/", " ", 10) == "BadName"
+            assert found(root, ada, "/none", "film", 10) == "NotFound"
+            assert found(root, ada, "/secret/film", "film", 10) == "NotFolder"
+            assert found(root, max(), "/", "film", 10) == "/shows/deep/film two"
+            assert found(root, max(), "/", "s", 10) == "/shows"
+            assert found(root, max(), "/secret", "film", 10) == "NotFound"
+        }?
+    }
+}
+
+test "a folder is added up" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            let ada = files.permissions.Access.all("ada")
+            let all = describe(root, ada, "/")?
+            assert (all.kind.clone(), all.size, all.files, all.folders) == ("folder", 13, 4, 3)
+            assert all.complete && all.writable
+            let one = describe(root, ada, "/shows/Film one.mkv")?
+            assert (one.kind.clone(), one.size, one.files) == ("file", 4, 0)
+            let part = describe(root, max(), "/")?
+            assert (part.size, part.files, part.folders, part.writable) == (3, 1, 2, false)
+            assert (try describe(root, max(), "/secret")) is .Err(.NotFound)
+        }?
+    }
+}

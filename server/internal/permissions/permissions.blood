@@ -1,12 +1,91 @@
-/// Who may do what with which files. Everything that lists or changes files asks here first.
+/// Who may do what with which files. This only knows places: where something really is, seen from the root and with its
+/// links followed. `internal/access` finds those out.
 namespace files.permissions
 
 @derive(Copy, Eq, Show)
-pub enum Action {
-    Read, Write,
-    /// Deleting for good. Only for people in the browser: no token may ever do this.
-    Erase,
+pub enum Action { Read, Write }
+
+/// A folder that somebody may read, or read and write, with all that is in it.
+@derive(std.Json, Eq, Show)
+pub struct Grant { path: str, write: bool }
+
+/// Who asks, and what they may do.
+@derive(Eq, Show)
+pub struct Access {
+    user_id: i64,
+    username: str,
+    /// `admin`, or `member`.
+    role: str,
+    /// 0 for a person in the browser.
+    token_id: i64,
+    /// The name of the token.
+    token: str,
+    /// The folders of the user, and those of the token. Something is allowed when all of these allow it.
+    limits: Vec<Vec<Grant>>,
 }
 
-/// Whether a user with `role` may do `action` in `path`. Folders for members come later: until then they have none.
-pub fn may(role: str, _action: Action, _path: str) -> bool { role == "admin" }
+/// A person who may do everything.
+pub fn Access.all(username: str) -> Access {
+    Access { user_id: 1, username: username.clone(), role: "admin", token_id: 0, token: "", limits: [everything()] }
+}
+
+pub fn everything() -> Vec<Grant> { [Grant { path: "/", write: true }] }
+
+/// Whether nothing has to be checked.
+pub fn Access.has_everything(who: Access) -> bool {
+    for limit in who.limits { if limit.len() != 1 || limit[0].path != "/" || !limit[0].write { return false } }
+    !who.limits.is_empty()
+}
+
+pub fn Access.may(who: Access, action: Action, place: str) -> bool {
+    if who.limits.is_empty() { return false }
+    for limit in who.limits { if !allows(limit, action, place) { return false } }
+    true
+}
+
+/// Whether `place` can be deleted, moved or replaced, with all that is in it.
+pub fn Access.may_change(who: Access, place: str) -> bool {
+    if !who.may(.Write, place) { return false }
+    let low = std.text.lower(place)
+    for limit in who.limits {
+        for grant in limit { if !grant.write && files.paths.is_inside(low, std.text.lower(grant.path)) { return false } }
+    }
+    true
+}
+
+/// Whether there is something in `place` that can be read. Its name can be known then, but not what else is in it.
+pub fn Access.leads(who: Access, place: str) -> bool {
+    for limit in who.limits {
+        for grant in limit { if files.paths.is_inside(place, grant.path) && who.may(.Read, grant.path) { return true } }
+    }
+    false
+}
+
+/// Whether they may delete for good. No token may ever do that.
+pub fn Access.may_erase(who: Access) -> bool { who.role == "admin" && who.token_id == 0 }
+
+/// Whether there is anything that can be changed.
+pub fn Access.writes(who: Access) -> bool {
+    for limit in who.limits { for grant in limit { if who.may(.Write, grant.path) { return true } } }
+    false
+}
+
+/// The closest folder counts. Some disks don't tell `a` from `A`: there, `/PRIVATE` mustn't get around what holds for
+/// `/private`. So it is also looked for without telling them apart, and both have to allow it.
+fn allows(limit: [Grant], action: Action, place: str) -> bool {
+    let low = std.text.lower(place)
+    let exact: Option<Grant> = .None
+    let similar: Option<Grant> = .None
+    for grant in limit {
+        if files.paths.is_inside(grant.path, place) && is_closer(grant, exact) { exact = .Some(grant.clone()) }
+        if files.paths.is_inside(std.text.lower(grant.path), low) && is_closer(grant, similar) { similar = .Some(grant.clone()) }
+    }
+    let (.Some(one), .Some(other)) = (exact, similar) else { return false }
+    action is .Read || (one.write && other.write)
+}
+
+/// With two that are as close, the one that allows less counts.
+fn is_closer(grant: Grant, than: Option<Grant>) -> bool {
+    let .Some(other) = than else { return true }
+    grant.path.len() > other.path.len() || (grant.path.len() == other.path.len() && !grant.write)
+}

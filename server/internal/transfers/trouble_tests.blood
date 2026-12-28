@@ -105,7 +105,7 @@ test "what is copied can be cancelled, and leaves no half files" {
     provide { Fresh } {
         with_root { root =>
             write_big(root)?
-            let id = create(root, .Copy, ["/film.mkv", "/big", "/shows"], "/to", .Ask, "ada")?.id
+            let id = create(root, .Copy, ["/film.mkv", "/big", "/shows"], "/to", .Ask, files.permissions.Access.all("ada"))?.id
             provide { Cancels, Hasty } { assert run(root, id) is .Ok(_) }
             let after = show(id)?
             assert after.status == "cancelled"
@@ -122,11 +122,11 @@ test "when the server stops, it goes on later" {
     provide { Fresh } {
         with_root { root =>
             write_big(root)?
-            let id = create(root, .Copy, ["/film.mkv", "/big"], "/to", .Ask, "ada")?.id
+            let id = create(root, .Copy, ["/film.mkv", "/big"], "/to", .Ask, files.permissions.Access.all("ada"))?.id
             provide { Closes } { provide { Watched } { assert run(root, id) is .Err(.Closing) } }
             assert show(id)?.status == "running"
             // Another start has another queue.
-            provide { Queue.Live } {
+            provide { Queue.Live, EveryRight } {
                 resume()?
                 assert Queue.next() == .Some(id)
                 assert run(root, id) is .Ok(_)
@@ -142,7 +142,7 @@ test "a full disk says so, and the original stays" {
     provide { Fresh } {
         provide { TwoDisks } {
             with_root { root =>
-                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, "ada")?.id
+                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, files.permissions.Access.all("ada"))?.id
                 provide { IsFull } { provide { Watched } { assert run(root, id) is .Ok(_) } }
                 assert show(id)?.status == "failed"
                 assert wrong(id)? == "/film.mkv:Full"
@@ -159,7 +159,7 @@ test "a file that changes while it is copied stays" {
     provide { Fresh } {
         provide { TwoDisks } {
             with_root { root =>
-                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, "ada")?.id
+                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, files.permissions.Access.all("ada"))?.id
                 provide { Appends("$root/film.mkv") } { provide { Watched } { assert run(root, id) is .Ok(_) } }
                 assert wrong(id)? == "/film.mkv:Changed"
                 assert std.sys.Fs.read_text("$root/film.mkv")? == "film and more"
@@ -167,7 +167,7 @@ test "a file that changes while it is copied stays" {
             }?
             // Many apps save a new file in the place of the old one. Then the copy is a whole one, of the old file.
             with_root { root =>
-                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, "ada")?.id
+                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, files.permissions.Access.all("ada"))?.id
                 provide { Saves("$root/film.mkv") } { provide { Watched } { assert run(root, id) is .Ok(_) } }
                 assert wrong(id)? == "/film.mkv:Changed"
                 assert std.sys.Fs.read_text("$root/film.mkv")? == "a new version"
@@ -180,7 +180,7 @@ test "a file that changes while it is copied stays" {
 test "one that keeps breaking the server is left alone" {
     provide { Fresh } {
         with_root { root =>
-            let id = create(root, .Copy, ["/film.mkv"], "/to", .Ask, "ada")?.id
+            let id = create(root, .Copy, ["/film.mkv"], "/to", .Ask, files.permissions.Access.all("ada"))?.id
             let _ = sql"UPDATE transfers SET status = 'running', starts = 5 WHERE id = $id".exec()?
             assert run(root, id) is .Ok(_)
             assert show(id)?.status == "failed"
@@ -197,7 +197,7 @@ test "half files aren't listed, copied or found" {
             std.sys.write_text("$root/shows/${files.paths.PART}7", "half")?
             assert (try files.paths.real(root, "/shows/${files.paths.PART}7")) is .Err(.Outside)
             let query = files.folders.Query { path: "/shows", sort: .Name, descending: false, offset: 0, limit: 10 }
-            assert files.folders.list(root, query)?.total == 2
+            assert files.folders.list(root, files.permissions.Access.all("ada"), query)?.total == 2
             assert does(root, .Copy, ["/shows"], "/to", .Ask)?.status == "done"
             assert std.sys.Fs.list("$root/to/shows")?.len() == 2
         }?

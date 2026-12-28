@@ -66,18 +66,18 @@ layer Hasty: std.sys.Clock needs { std.sys.Clock } {
 
 /// Runs it until it has made `length` changes. `true` when that was enough for all of it.
 fn die(root: str, id: i64, length: u64, is_hasty: bool) -> bool
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Rights } {
     provide { Fuse.Of(length) } {
         if is_hasty { die_hastily(root, id) } else { die_now(root, id) }
         !Fuse.is_out()
     }
 }
 
-fn die_hastily(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Fuse } {
+fn die_hastily(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Rights, Fuse } {
     provide { Hasty } { die_now(root, id) }
 }
 
-fn die_now(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Fuse } {
+fn die_now(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Rights, Fuse } {
     provide { MortalFs, MortalDb } { let _died = run(root, id) }
 }
 
@@ -87,11 +87,11 @@ fn at_every_step(kind: Kind, choice: Choice, is_hasty: bool, check: |str, str| -
     let length = 0u64
     let is_over = false
     while !is_over {
-        provide { sql.sqlite.Memory, Queue.Live } {
+        provide { sql.sqlite.Memory, Queue.Live, EveryRight } {
             with_conflicts { root =>
                 if kind is .Erase { let _gone = files.trash.put(root, ["/film.mkv", "/shows"], "ada") }
-                let id = if kind is .Erase { empty_trash(std.i64.MAX, "ada")?.id } else {
-                    create(root, kind, ["/film.mkv", "/shows", "/link"], "/to", choice, "ada")?.id
+                let id = if kind is .Erase { empty_trash(std.i64.MAX, files.permissions.Access.all("ada"))?.id } else {
+                    create(root, kind, ["/film.mkv", "/shows", "/link"], "/to", choice, files.permissions.Access.all("ada"))?.id
                 }
                 is_over = die(root, id, length, is_hasty)
                 // What it couldn't do because it was dying isn't what this is about.

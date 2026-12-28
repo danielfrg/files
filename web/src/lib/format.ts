@@ -25,6 +25,12 @@ export function formatDate(milliseconds: number): string {
   return dates.format(milliseconds);
 }
 
+const days = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
+
+export function formatDay(milliseconds: number): string {
+  return days.format(milliseconds);
+}
+
 export type FileType = "folder" | "link" | "file" | "image" | "video" | "audio" | "archive" | "code" | "text";
 
 const TYPES: Partial<Record<FileType, string>> = {

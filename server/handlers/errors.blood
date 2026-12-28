@@ -24,6 +24,7 @@ pub fn describe(error: files.paths.Error) -> (u16, str, str) {
         // The same for both, so that nobody learns what is outside.
         .NotFound | .Outside => (404, "not_found", "It isn't there"),
         .NotAllowed => (403, "not_allowed", "The server may not open it"),
+        .NotYours => (403, "not_yours", "You may not change this"),
         .NotFolder => (422, "not_folder", "It isn't a folder"),
         .NotFile => (422, "not_file", "It isn't a file"),
         .Exists => (409, "exists", "There is already something with this name"),
@@ -38,16 +39,47 @@ pub fn describe(error: files.paths.Error) -> (u16, str, str) {
     }
 }
 
-/// Who sent `req`, if they may do `action` in `path`. If not, the answer.
-pub fn permitted(req: http.Request, action: files.permissions.Action, path: str) -> files.handlers.sessions.Me
-    needs { files.services.Accounts } fails { Refused } {
+/// Who sent `req`: somebody with a session, or something with a token. If nobody, the answer.
+pub fn who(req: http.Request) -> files.permissions.Access needs { files.services.Accounts } fails { Refused } {
+    if token_in(req) is .Some(token) {
+        let found = files.services.Accounts.holder_of(token) catch { e => fail Refused { answer: of_account(e) } }
+        // It doesn't fall back to the session: whoever sends a token means it.
+        let .Some(holder) = found else { fail Refused { answer: bad_token() } }
+        return holder
+    }
     let user = files.handlers.sessions.current(req) catch { e => fail Refused { answer: of_account(e) } }
-    let .Some(me) = user else { fail Refused { answer: logged_out() } }
-    if !files.permissions.may(me.role, action, path) { fail Refused { answer: not_yours() } }
-    me
+    let .Some(someone) = user else { fail Refused { answer: logged_out() } }
+    someone
 }
 
-pub fn not_yours() -> http.Response { problem(403, "not_yours", "You have no access to this") }
+/// Only a person in the browser. What decides who may do what isn't for tokens.
+pub fn person(req: http.Request) -> files.permissions.Access needs { files.services.Accounts } fails { Refused } {
+    let someone = who(req)?
+    if someone.token_id != 0 { fail Refused { answer: not_yours() } }
+    someone
+}
+
+pub fn admin(req: http.Request) -> files.permissions.Access needs { files.services.Accounts } fails { Refused } {
+    let someone = person(req)?
+    if someone.role != "admin" { fail Refused { answer: not_yours() } }
+    someone
+}
+
+/// The one in `Authorization: Bearer ...`.
+pub fn token_in(req: http.Request) -> Option<str> {
+    let header = req.header("Authorization") ?? return .None
+    let space = header.find(" ") ?? return .None
+    if std.text.lower(header[0..space]) != "bearer" { return .None }
+    .Some(header[space + 1..header.len()].trim().clone())
+}
+
+fn bad_token() -> http.Response {
+    problem(401, "bad_token", "This token doesn't work, or not any more").with_header("WWW-Authenticate", "Bearer")
+}
+
+pub fn no_token() -> http.Response { problem(401, "no_token", "Send a token: Authorization: Bearer files_...").with_header("WWW-Authenticate", "Bearer") }
+
+pub fn not_yours() -> http.Response { of_path(.NotYours) }
 
 pub struct Refused { answer: http.Response }
 
@@ -55,6 +87,8 @@ pub fn of_account(error: files.accounts.Error) -> http.Response {
     match error {
         .WrongLogin => problem(422, "wrong_login", "Wrong username or password"),
         .TooMany { seconds } => problem(429, "too_many", "Too many wrong passwords. Try again in $seconds seconds").with_header("Retry-After", "$seconds"),
+        .NotFound => problem(404, "not_found", "It isn't there"),
+        .LastAdmin => problem(409, "last_admin", "Somebody has to stay an admin"),
         .Invalid { message } => problem(422, "invalid", message),
         .Storage { .. } => problem(500, "failed", "The database can't be used"),
     }

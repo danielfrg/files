@@ -5,8 +5,8 @@ layer TestAssets: files.inertia.Assets {
     fn current() -> files.inertia.Frontend { files.inertia.Frontend { tags: "", version: "v1" } }
 }
 
-/// Ada can log in with `right`, and then has the token `ada-token`. It works until she logs out. Max has
-/// `max-token`, and is no admin.
+/// Ada can log in with `right`, and then has the session `ada-token`. It works until she logs out. Max has
+/// `max-token`, and is no admin. Ada also has the token `files_ada`.
 layer TestAccounts: files.services.Accounts {
     let ended: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
 
@@ -15,20 +15,52 @@ layer TestAccounts: files.services.Accounts {
         if username != "ada" || password != "right" { fail .WrongLogin }
         "ada-token"
     }
-    fn user_of(token: str) -> Option<files.accounts.User> fails { files.accounts.Error } {
-        if token == "broken" { fail .Storage { message: "/data/files.db is locked" } }
-        if token == "max-token" { return .Some(files.accounts.User { id: 2, username: "max", role: "member" }) }
-        if token != "ada-token" || std.sync.Shared.with_mutex(ended, { mut e => e }) { return .None }
-        .Some(files.accounts.User { id: 1, username: "ada", role: "admin" })
+    fn user_of(session: str) -> Option<files.permissions.Access> fails { files.accounts.Error } {
+        if session == "broken" { fail .Storage { message: "/data/files.db is locked" } }
+        if session == "max-token" { return .Some(max()) }
+        if session != "ada-token" || std.sync.Shared.with_mutex(ended, { mut e => e }) { return .None }
+        .Some(files.permissions.Access.all("ada"))
     }
-    fn log_out(token: str) fails { files.accounts.Error } {
-        if token == "ada-token" { std.sync.Shared.with_mutex(ended, { mut e => { e = true } }) }
+    fn holder_of(token: str) -> Option<files.permissions.Access> fails { files.accounts.Error } {
+        if token != "files_ada" { return .None }
+        let who = files.permissions.Access.all("ada")
+        who.token_id = 4
+        who.token = "backup"
+        .Some(who)
     }
+    fn log_out(session: str) fails { files.accounts.Error } {
+        if session == "ada-token" { std.sync.Shared.with_mutex(ended, { mut e => { e = true } }) }
+    }
+    fn change_password(_who: files.permissions.Access, session: str, current: str, _password: str) fails { files.accounts.Error } {
+        if session != "ada-token" || current != "right" { fail .Invalid { message: "The current password is wrong" } }
+    }
+    fn users() -> Vec<files.accounts.User> fails { files.accounts.Error } {
+        [files.accounts.User { id: 2, username: "max", role: "member", folders: [files.permissions.Grant { path: "/a", write: false }] }]
+    }
+    fn add_user(username: str, _password: str, _role: str, _folders: [files.permissions.Grant]) -> i64 fails { files.accounts.Error } {
+        if username == "max" { fail .Invalid { message: "There is already a user with this name" } }
+        3
+    }
+    fn change_user(id: i64, _role: str, _folders: [files.permissions.Grant]) fails { files.accounts.Error } { if id == 1 { fail .LastAdmin } }
+    fn set_password(_id: i64, password: str) fails { files.accounts.Error } { if password == "short" { fail .Invalid { message: "Too short" } } }
+    fn remove_user(id: i64) fails { files.accounts.Error } { if id != 2 { fail .NotFound } }
+    fn tokens(who: files.permissions.Access) -> Vec<files.accounts.Token> fails { files.accounts.Error } {
+        [files.accounts.Token { id: 4, name: "backup", username: who.username.clone(), folders: [], created: 1, expires: 0, used: 0 }]
+    }
+    fn add_token(_who: files.permissions.Access, new: files.accounts.NewToken) -> str fails { files.accounts.Error } {
+        if new.folders.is_empty() { fail .Invalid { message: "Choose at least one folder" } }
+        "files_new ${new.name} ${new.folders[0].path} ${new.expires}"
+    }
+    fn remove_token(_who: files.permissions.Access, id: i64) fails { files.accounts.Error } { if id != 4 { fail .NotFound } }
+}
+
+fn max() -> files.permissions.Access {
+    files.permissions.Access { user_id: 2, username: "max", role: "member", token_id: 0, token: "", limits: [[]] }
 }
 
 /// Answers with what was asked, and has some folders that go wrong.
 layer TestFiles: files.services.Files {
-    fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
+    fn list(_who: files.permissions.Access, query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
         match query.path {
             "/locked" => fail .NotAllowed,
             "/gone" => fail .NotFound,
@@ -42,11 +74,11 @@ layer TestFiles: files.services.Files {
         let entry = files.folders.Entry { name, kind: "file", size: 5, modified: 7, openable: true }
         files.folders.Listing { path: query.path.clone(), entries: [entry], total: 1 }
     }
-    fn create_folder(path: str) -> str fails { files.paths.Error } {
+    fn create_folder(_who: files.permissions.Access, path: str) -> str fails { files.paths.Error } {
         if path == "/taken" { fail .Exists }
         path.clone()
     }
-    fn rename(path: str, name: str) -> str fails { files.paths.Error } {
+    fn rename(_who: files.permissions.Access, path: str, name: str) -> str fails { files.paths.Error } {
         match name {
             "taken" => fail .Exists,
             "a/b" => fail .BadName,
@@ -55,24 +87,27 @@ layer TestFiles: files.services.Files {
         }
         "$path>$name"
     }
+    fn find(_who: files.permissions.Access, _query: files.search.Query) -> files.search.Results fails { files.paths.Error } { fail .Failed }
+    fn describe(_who: files.permissions.Access, _path: str) -> files.search.Properties fails { files.paths.Error } { fail .Failed }
+    fn place_to_give(path: str) -> str fails { files.paths.Error } { if path == "bad" { fail .Bad } else { path.clone() } }
 }
 
 /// Has one film in it. `/gone` and `bad` go wrong.
 layer TestTrash: files.services.Trash {
-    fn put(paths: [str], username: str) -> Vec<files.trash.Moved> {
+    fn put(who: files.permissions.Access, paths: [str]) -> Vec<files.trash.Moved> {
         let moved: Vec<files.trash.Moved> = []
         for path in paths {
             let is_gone = path == "/gone"
-            moved.push(files.trash.Moved { id: if is_gone { "" } else { "$username$path" }, path: path.clone(), error: if is_gone { .Some(.NotFound) } else { .None } })
+            moved.push(files.trash.Moved { id: if is_gone { "" } else { "${who.username}$path" }, path: path.clone(), error: if is_gone { .Some(.NotFound) } else { .None } })
         }
         moved
     }
-    fn list(offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
+    fn list(_who: files.permissions.Access, offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
         if offset == 9 { fail .Failed }
         let item = files.trash.Item { id: "$offset $limit", name: "film", path: "/shows/film", kind: "file", size: 4, deleted: 5, username: "ada" }
         files.trash.Trashed { items: [item], total: 1 }
     }
-    fn restore(ids: [str]) -> Vec<files.trash.Moved> {
+    fn restore(_who: files.permissions.Access, ids: [str]) -> Vec<files.trash.Moved> {
         let moved: Vec<files.trash.Moved> = []
         for id in ids { moved.push(files.trash.Moved { id: id.clone(), path: "/$id", error: if id == "bad" { .Some(.Exists) } else { .None } }) }
         moved
@@ -81,17 +116,20 @@ layer TestTrash: files.services.Trash {
 
 /// Answers with what was asked. Only the transfer 7 is there.
 layer TestTransfers: files.services.Transfers {
-    fn start(kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice, username: str) -> files.transfers.Transfer fails { files.paths.Error } {
+    fn start(who: files.permissions.Access, kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice) -> files.transfers.Transfer fails { files.paths.Error } {
         if target == "/full" { fail .Full }
-        test_transfer("$kind $choice", username, target, paths[0])
+        test_transfer("$kind $choice", who.username, target, paths[0])
     }
-    fn empty_trash(until: i64, username: str) -> files.transfers.Transfer fails { files.paths.Error } { test_transfer("erase", username, "", "$until") }
-    fn list() -> Vec<files.transfers.Transfer> fails { files.paths.Error } { [test_transfer("copy", "ada", "/to", "film")] }
-    fn show(id: i64) -> files.transfers.Transfer fails { files.paths.Error } {
+    fn empty_trash(who: files.permissions.Access, until: i64) -> files.transfers.Transfer fails { files.paths.Error } {
+        if !who.may_erase() { fail .NotYours }
+        test_transfer("erase", who.username, "", "$until")
+    }
+    fn list(_who: files.permissions.Access) -> Vec<files.transfers.Transfer> fails { files.paths.Error } { [test_transfer("copy", "ada", "/to", "film")] }
+    fn show(_who: files.permissions.Access, id: i64) -> files.transfers.Transfer fails { files.paths.Error } {
         if id != 7 { fail .NotFound }
         test_transfer("copy", "ada", "/to", "film")
     }
-    fn problems(_id: i64, _limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error } {
+    fn problems(_who: files.permissions.Access, _id: i64, _limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error } {
         let asks = files.transfers.Item {
             seq: 3, kind: "file", source: "/film", target: "/to/film", size: 1, modified: 2, there_size: 3, there_modified: 4, choice: "ask", error: "",
         }
@@ -100,15 +138,15 @@ layer TestTransfers: files.services.Transfers {
         failed.error = "Full"
         [asks, failed]
     }
-    fn answer(id: i64, item: Option<i64>, _choice: files.transfers.Choice) fails { files.paths.Error } { if id != 7 || item == .Some(9) { fail .NotFound } }
-    fn cancel(id: i64) fails { files.paths.Error } { if id != 7 { fail .NotFound } }
-    fn retry(id: i64, _choice: files.transfers.Choice) fails { files.paths.Error } { if id != 7 { fail .NotFound } }
-    fn clear() {}
+    fn answer(_who: files.permissions.Access, id: i64, item: Option<i64>, _choice: files.transfers.Choice) fails { files.paths.Error } { if id != 7 || item == .Some(9) { fail .NotFound } }
+    fn cancel(_who: files.permissions.Access, id: i64) fails { files.paths.Error } { if id != 7 { fail .NotFound } }
+    fn retry(_who: files.permissions.Access, id: i64, _choice: files.transfers.Choice) fails { files.paths.Error } { if id != 7 { fail .NotFound } }
+    fn clear(_who: files.permissions.Access) {}
 }
 
 fn test_transfer(kind: str, username: str, target: str, name: str) -> files.transfers.Transfer {
     files.transfers.Transfer {
-        id: 7, kind: kind.clone(), status: "waiting", username: username.clone(), target: target.clone(), name: name.clone(), count: 1, origin: "/",
+        id: 7, kind: kind.clone(), status: "waiting", username: username.clone(), token_id: 0, token: "", target: target.clone(), name: name.clone(), count: 1, origin: "/",
         planned: 0, total_files: 0, done_files: 0, total_bytes: 0, done_bytes: 0, failed: 0, skipped: 0, conflicts: 0, current: "", created: 5, finished: 0,
     }
 }
@@ -134,6 +172,8 @@ bundle TestApp = {
 }
 
 const JSON: str = "Content-Type: application/json\r\n"
+/// For agents.
+const TOKEN: str = "Authorization: Bearer files_ada\r\n"
 const MEMBER: str = "Cookie: files_session=max-token\r\n"
 const SESSION: str = "Cookie: other=1; files_session=ada-token\r\n"
 
@@ -279,14 +319,6 @@ test "no other site can show the app in its page" {
     }
 }
 
-test "a member sees no folders yet" {
-    provide { TestApp } {
-        let res = http.call(.Get, "/api/folders?path=/", MEMBER)
-        assert res.status == 403
-        assert body_of(res).contains(r#""code":"not_yours""#)
-    }
-}
-
 /// What changes files, with something to ask for.
 const CHANGES: [(str, str); 4] = [
     ("/api/trash", r#"{"paths":["/a"]}"#), ("/api/trash/restore", r#"{"ids":["a"]}"#),
@@ -317,7 +349,6 @@ test "only those who may can change files, and only from this app" {
     provide { TestApp } {
         for (path, body) in CHANGES {
             assert http.call(.Post, path, JSON, body).status == 401
-            assert http.call(.Post, path, "$MEMBER$JSON", body).status == 403
             let foreign = "Host: files.example.com\r\nOrigin: https://example.com\r\n"
             assert http.call(.Post, path, "$SESSION$JSON$foreign", body).status == 403
             assert http.call(.Post, path, "$SESSION$JSON", body).status < 300
@@ -344,7 +375,6 @@ test "the trash is listed in parts" {
         assert res.header("Cache-Control") == .Some("no-store")
         assert body_of(http.call(.Get, "/api/trash", SESSION)).contains(r#""id":"0 500""#)
         assert http.call(.Get, "/api/trash?offset=9", SESSION).status == 500
-        assert http.call(.Get, "/api/trash", MEMBER).status == 403
         assert http.call(.Get, "/api/trash").status == 401
     }
 }
@@ -366,7 +396,7 @@ test "copying and moving are started as asked" {
         let copy = http.call(.Post, "/api/transfers", "$SESSION$JSON", r#"{"kind":"copy","paths":["/a"],"target":"/to"}"#)
         assert copy.status == 202
         // Whoever doesn't say what to do with names that are taken gets nothing half done.
-        assert body_of(copy).contains(r#""kind":"Kind.Copy Choice.Fail","status":"waiting","username":"ada","target":"/to","name":"/a""#)
+        assert body_of(copy).contains(r#""kind":"Kind.Copy Choice.Fail","status":"waiting","username":"ada","token_id":0,"token":"","target":"/to","name":"/a""#)
         let move_it = http.call(.Post, "/api/transfers", "$SESSION$JSON", r#"{"kind":"move","paths":["/a"],"target":"/to","choice":"ask"}"#)
         assert body_of(move_it).contains("Kind.Move Choice.Ask")
         for (body, status) in [
@@ -407,11 +437,72 @@ test "only those who may can start transfers and empty the trash, and only from 
             ("/api/transfers/7/answer", r#"{"choice":"skip"}"#), ("/api/transfers/7/cancel", "{}"), ("/api/transfers/7/retry", "{}"),
             ("/api/transfers/clear", "{}"),
         ] {
-            assert http.call(.Post, path, "$MEMBER$JSON", body).status == 403
             assert http.call(.Post, path, JSON, body).status == 401
             assert http.call(.Post, path, "${SESSION}Host: files.example.com\r\nOrigin: https://evil.example.net\r\n$JSON", body).status == 403
         }
-        assert http.call(.Get, "/api/transfers", MEMBER).status == 403
-        assert http.call(.Get, "/api/transfers/7", MEMBER).status == 403
+        assert http.call(.Post, "/api/trash/empty", "$MEMBER$JSON", r#"{"until":12}"#).status == 403
+    }
+}
+
+test "a token is for the API, and not for pages" {
+    provide { TestApp } {
+        assert body_of(http.call(.Get, "/api/status", TOKEN)).contains(r#""username":"ada""#)
+        assert http.call(.Get, "/api/folders", "authorization: bearer files_ada\r\n").status == 200
+        assert http.call(.Get, "/", TOKEN).status == 303
+        // Not even with a session that would do.
+        let wrong = http.call(.Get, "/api/status", "${SESSION}Authorization: Bearer files_eve\r\n")
+        assert wrong.status == 401
+        assert wrong.header("WWW-Authenticate") == .Some("Bearer")
+        assert body_of(wrong).contains(r#""code":"bad_token""#)
+        assert http.call(.Get, "/api/status", "${SESSION}Authorization: Basic YTpi\r\n").status == 200
+        let foreign = "${TOKEN}${JSON}Host: files.example.com\r\nOrigin: https://example.com\r\n"
+        assert http.call(.Post, "/api/folders", foreign, r#"{"path":"/new"}"#).status == 403
+    }
+}
+
+/// What decides who may do what, with something to ask for.
+const RIGHTS: [(str, str); 7] = [
+    ("/api/users", r#"{"username":"eve","password":"long enough","role":"member"}"#), ("/api/users/2", r#"{"role":"member","folders":[]}"#),
+    ("/api/users/2/remove", "{}"), ("/api/tokens", r#"{"name":"a","folders":[{"path":"/a","write":true}]}"#), ("/api/tokens/4/remove", "{}"),
+    ("/api/password", r#"{"current":"right","password":"long enough"}"#), ("/api/trash/empty", r#"{"until":12}"#),
+]
+
+test "a token can't change who may do what, and can't delete for good" {
+    provide { TestApp } {
+        for (path, body) in RIGHTS {
+            assert "$path ${http.call(.Post, path, "$TOKEN$JSON", body).status}" == "$path 403"
+            assert http.call(.Post, path, JSON, body).status == 401
+            assert http.call(.Post, path, "$SESSION$JSON", body).status < 300
+        }
+        for path in ["/api/users", "/api/tokens"] {
+            assert http.call(.Get, path, TOKEN).status == 403
+            assert http.call(.Get, path, SESSION).status == 200
+        }
+    }
+}
+
+test "only an admin manages users" {
+    provide { TestApp } {
+        assert http.call(.Get, "/api/users", MEMBER).status == 403
+        for (path, body) in RIGHTS {
+            if path.starts_with("/api/users") { assert http.call(.Post, path, "$MEMBER$JSON", body).status == 403 }
+        }
+        assert body_of(http.call(.Get, "/api/users", SESSION)) == r#"{"users":[{"id":2,"username":"max","role":"member","folders":[{"path":"/a","write":false}]}]}"#
+        for (path, body, status) in [
+            ("/api/users", r#"{"username":"max","password":"long enough","role":"member"}"#, 422u16), ("/api/users/1", r#"{"role":"member","folders":[]}"#, 409),
+            ("/api/users/2", r#"{"role":"member","folders":[],"password":"short"}"#, 422), ("/api/users/2", r#"{"role":"member","folders":[{"path":"bad","write":true}]}"#, 422),
+            ("/api/users/9/remove", "{}", 404), ("/api/tokens/9/remove", "{}", 404), ("/api/tokens", r#"{"name":"a","folders":[]}"#, 422),
+            ("/api/password", r#"{"current":"wrong","password":"long enough"}"#, 422),
+        ] { assert "$path ${http.call(.Post, path, "$SESSION$JSON", body).status}" == "$path $status" }
+    }
+}
+
+test "a new token is shown once" {
+    provide { TestApp } {
+        let made = http.call(.Post, "/api/tokens", "$SESSION$JSON", r#"{"name":"a","folders":[{"path":"/a","write":true}],"expires":5}"#)
+        assert made.status == 201
+        assert body_of(made) == r#"{"token":"files_new a /a 5"}"#
+        assert made.header("Cache-Control") == .Some("no-store")
+        assert body_of(http.call(.Get, "/api/tokens", MEMBER)) == r#"{"tokens":[{"id":4,"name":"backup","username":"max","folders":[],"created":1,"expires":0,"used":0}]}"#
     }
 }

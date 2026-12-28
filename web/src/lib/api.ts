@@ -1,4 +1,4 @@
-import type { Choice, Listing, Outcome, Problem, Sort, Transfer, TrashItem } from "./types";
+import type { Choice, Grant, Listing, Outcome, Person, Problem, Sort, Token, Transfer, TrashItem, User } from "./types";
 import type { NewUpload } from "./upload";
 
 /** Something the server refused, or `offline` when it didn't answer. */
@@ -106,6 +106,41 @@ export async function clearTransfers(): Promise<void> {
   await post("/api/transfers/clear", {});
 }
 
+export async function listTokens(): Promise<Token[]> {
+  return ((await (await request("/api/tokens", {})).json()) as { tokens: Token[] }).tokens;
+}
+
+/** Returns the token, which nobody gets to see again. */
+export async function createToken(token: { name: string; folders: Grant[]; expires: number }): Promise<string> {
+  return ((await (await post("/api/tokens", token)).json()) as { token: string }).token;
+}
+
+export async function removeToken(id: number): Promise<void> {
+  await post(`/api/tokens/${id}/remove`, {});
+}
+
+export async function listUsers(): Promise<Person[]> {
+  return people(await request("/api/users", {}));
+}
+
+/** Like the two that follow, it returns all users. */
+export async function createUser(user: { username: string; password: string; role: User["role"]; folders: Grant[] }): Promise<Person[]> {
+  return people(await post("/api/users", user));
+}
+
+/** With a `password`, their sessions and tokens end. */
+export async function changeUser(id: number, change: { role: User["role"]; folders: Grant[]; password?: string }): Promise<Person[]> {
+  return people(await post(`/api/users/${id}`, change));
+}
+
+export async function removeUser(id: number): Promise<Person[]> {
+  return people(await post(`/api/users/${id}/remove`, {}));
+}
+
+export async function changePassword(current: string, password: string): Promise<void> {
+  await post("/api/password", { current, password });
+}
+
 /** Where a browser gets the file at `path`, to show it. */
 export function contentsUrl(path: string): string {
   return `/api/files?${new URLSearchParams({ path })}`;
@@ -167,6 +202,10 @@ async function inParts(
     }
   }
   return outcome;
+}
+
+async function people(response: Response): Promise<Person[]> {
+  return ((await response.json()) as { users: Person[] }).users;
 }
 
 async function changed(response: Response): Promise<string> {

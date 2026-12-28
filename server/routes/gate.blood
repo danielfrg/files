@@ -1,7 +1,7 @@
 namespace files.routes
 
-/// Decides who gets to the routes: without a session there is only the login page, and pages of other sites
-/// can't change anything.
+/// Decides who gets to the routes: without a session or a token there is only the login page, and pages of
+/// other sites can't change anything.
 pub layer Gate: http.App needs { http.App, files.services.Accounts } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
     fn handle(mut req: http.Request) -> http.Response {
@@ -17,17 +17,20 @@ fn answer(mut req: http.Request) -> http.Response needs { http.App, files.servic
     let is_reading = req.method() == .Get || req.method() == .Head
     if !is_reading && !is_own_origin(req) { return files.handlers.problem(403, "other_site", "Pages of other sites can't do this") }
     let path = req.path().to_str() ?? ""
-    if !is_open(path) {
-        let user = files.handlers.sessions.current(req) catch { e => return files.handlers.of_account(e) }
-        if user.is_none() {
-            return if path == "/" { files.handlers.sessions.redirect(req, "/login") } else { files.handlers.logged_out() }
-        }
+    if is_open(path) { return http.App.handle(mut req) }
+    if path == "/mcp" && files.handlers.token_in(req).is_none() { return files.handlers.no_token() }
+    if path == "/mcp" || path.starts_with("/api/") {
+        let _who = files.handlers.who(req) catch { e => return e.answer }
+        return http.App.handle(mut req)
     }
+    // Tokens are for the API. The pages are for people.
+    let user = files.handlers.sessions.current(req) catch { e => return files.handlers.of_account(e) }
+    if user.is_none() { return if path == "/" { files.handlers.sessions.redirect(req, "/login") } else { files.handlers.logged_out() } }
     http.App.handle(mut req)
 }
 
-/// What anyone can ask for.
-fn is_open(path: str) -> bool { path == "/login" || path == "/healthz" || path.starts_with("/assets/") }
+/// What anyone can ask for. Agents look in `/.well-known/` for other ways to log in, and there are none.
+fn is_open(path: str) -> bool { path == "/login" || path == "/healthz" || path.starts_with("/assets/") || path.starts_with("/.well-known/") }
 
 /// Whether the request comes from a page of this app, or from no page at all.
 fn is_own_origin(req: http.Request) -> bool {

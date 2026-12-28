@@ -20,7 +20,7 @@ pub enum Halt {
 
 @derive(sql.Row)
 struct Job {
-    id: i64, kind: str, status: str, username: str, sources: str, target: str, choice: str,
+    id: i64, kind: str, status: str, username: str, token_id: i64, sources: str, target: str, choice: str,
     round: i64, planned: i64, position: i64, starts: i64, done_files: i64, done_bytes: i64, failed: i64, skipped: i64,
 }
 
@@ -43,7 +43,7 @@ enum Step { Done, Skipped }
 
 /// Does the transfers that wait, until the server stops.
 pub fn work(root: str)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, sql.Db, Queue } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, sql.Db, Queue, Rights } {
     while Queue.next() is .Some(id) {
         if run(root, id) is .Err(.Storage) {
             std.sys.Stdio.eprintln("Transfer $id: the database can't be used. Trying again")
@@ -54,20 +54,24 @@ pub fn work(root: str)
 }
 
 /// Goes on with the transfer `id`, until it is done, needs an answer, or has to stop.
-pub fn run(root: str, id: i64) -> Result<(), Halt> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } {
+pub fn run(root: str, id: i64) -> Result<(), Halt> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Rights } {
     let result = try go(root, id)
     if result is .Err(.Stopped) { return try end(root, id, "cancelled") }
     result
 }
 
-fn go(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { Halt } {
+fn go(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Rights } fails { Halt } {
     let found = sql"""
-        SELECT id, kind, status, username, sources, target, choice, round, planned, position, starts, done_files, done_bytes, failed, skipped
+        SELECT id, kind, status, username, token_id, sources, target, choice, round, planned, position, starts, done_files, done_bytes, failed, skipped
         FROM transfers WHERE id = $id AND status IN ('waiting', 'running', 'stopping')
     """.query_opt<Job>() catch { _ => fail .Storage }
     let .Some(job) = found else { return }
     if job.status == "stopping" { fail .Stopped }
-    if job.starts >= MAX_STARTS { return give_up(root, job)? }
+    if job.starts >= MAX_STARTS { return give_up(root, job, .Failed)? }
+    // A lot can have changed since it was asked for.
+    let rights = Rights.of(job.username, job.token_id) catch { _ => fail .Storage }
+    let .Some(who) = rights else { return give_up(root, job, .NotYours)? }
+    if (try check_rights(root, who, job)) is .Err(e) { return give_up(root, job, e)? }
     let is_resumed = job.status == "running"
     let claimed = sql"""
         UPDATE transfers SET status = 'running', starts = starts + 1 WHERE id = $id AND status IN ('waiting', 'running')
@@ -91,11 +95,19 @@ fn go(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql
     end(root, id, if run.job.failed > 0 { "failed" } else { "done" })?
 }
 
+/// Fails unless whoever started it still may do it.
+fn check_rights(root: str, who: files.permissions.Access, job: Job) needs { std.sys.Fs } fails { files.paths.Error } {
+    if job.kind == "erase" { if who.may_erase() { return } else { fail .NotYours } }
+    if who.has_everything() { return }
+    let sources = std.json.decode<Vec<str>>(job.sources) catch { _ => fail .Failed }
+    for source in sources { files.access.check_later(root, who, job.kind == "move", source, job.target)? }
+}
+
 /// All that is left failed.
-fn give_up(root: str, job: Job) needs { std.sys.Fs, std.sys.Clock, sql.Db } fails { Halt } {
+fn give_up(root: str, job: Job, error: files.paths.Error) needs { std.sys.Fs, std.sys.Clock, sql.Db } fails { Halt } {
     remove_part(root, job.id)
     let left = sql"""
-        UPDATE transfer_items SET error = 'Failed'
+        UPDATE transfer_items SET error = ${error_word(error)}
         WHERE transfer_id = ${job.id} AND round = ${job.round} AND seq >= ${job.position} AND error = '' AND kind <> 'leave'
     """.exec() catch { _ => fail .Storage }
     let _ = sql"""

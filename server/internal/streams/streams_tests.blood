@@ -1,6 +1,6 @@
 namespace files.streams
 
-fn a_zip() -> Source { .Zip { paths: ["/a"] } }
+fn a_zip() -> Source { .Zip { who: files.permissions.Access.all("ada"), paths: ["/a"] } }
 
 test "what is given is taken in the same order" {
     provide { std.sys.Host, Streams.Live } {

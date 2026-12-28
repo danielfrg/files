@@ -1,7 +1,7 @@
 namespace files.database
 
 /// All the tables, in the order they were added. One that was released never changes: add another.
-pub const TABLES: [sql.Migration; 4] = [
+pub const TABLES: [sql.Migration; 5] = [
     // `name_key` is the name in lowercase: two names can't differ only in that.
     sql.Migration { version: 1, name: "accounts", up: """
         CREATE TABLE users (
@@ -91,5 +91,22 @@ pub const TABLES: [sql.Migration; 4] = [
             created_at INTEGER NOT NULL
         );
         CREATE INDEX uploads_created_at ON uploads (created_at);
+    """ },
+    // The folders of a user or a token are JSON, so that they change in one statement. A transfer goes on with the rights
+    // of the token that started it.
+    sql.Migration { version: 5, name: "rights", up: """
+        ALTER TABLE users ADD COLUMN folders TEXT NOT NULL DEFAULT '[]';
+        CREATE TABLE tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token_hash TEXT NOT NULL UNIQUE,
+            user_id INTEGER NOT NULL REFERENCES users (id),
+            name TEXT NOT NULL,
+            folders TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            used_at INTEGER NOT NULL
+        );
+        ALTER TABLE transfers ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE transfers ADD COLUMN token TEXT NOT NULL DEFAULT '';
     """ },
 ]

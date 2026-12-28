@@ -27,7 +27,7 @@
   import MenuArea from "../files/MenuArea.svelte";
   import { clear, follow, forMenu, none } from "../files/selection";
 
-  let { active, setTitle }: AppProps = $props();
+  let { user, active, setTitle }: AppProps = $props();
 
   const trash = new Folder<Trashed>(async (_path: string, options: ListOptions) => {
     const { items, total } = await listTrash(options);
@@ -125,7 +125,9 @@
   <div bind:this={root} class="trash">
     <div class="tools">
       <Button data-variant="ghost" disabled={selection.chosen.size === 0} onclick={restore}><Undo2 aria-hidden="true" />Restore</Button>
-      <Button data-variant="ghost" disabled={trash.entries.length === 0} onclick={empty}><Trash2 aria-hidden="true" />Empty trash</Button>
+      {#if user.role === "admin"}
+        <Button data-variant="ghost" disabled={trash.entries.length === 0} onclick={empty}><Trash2 aria-hidden="true" />Empty trash</Button>
+      {/if}
       <Button data-variant="ghost" class="refresh" aria-label="Refresh" title="Refresh" onclick={() => trash.refresh()}><RefreshCw aria-hidden="true" /></Button>
     </div>
     <MenuArea oncontextmenu={aim} disabled={trash.status === "failed"}>

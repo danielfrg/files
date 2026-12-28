@@ -22,6 +22,8 @@ pub enum Error {
     Outside,
     /// The server may not read it.
     NotAllowed,
+    /// Who asks may not do this.
+    NotYours,
     /// There is something there, but not a folder.
     NotFolder,
     /// There is something there, but not a file.

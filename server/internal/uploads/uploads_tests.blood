@@ -22,7 +22,7 @@ fn a_new(folder: str, name: str, size: i64, choice: files.transfers.Choice) -> N
 
 /// The error of starting one, or empty.
 fn refusal(root: str, new: New) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } {
-    let _ = create(root, new, "ada") catch { e => return "$e" }
+    let _ = create(root, new, files.permissions.Access.all("ada")) catch { e => return "$e" }
     ""
 }
 
@@ -36,21 +36,21 @@ fn names(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 test "a file comes in parts, and has its name and time after the last" {
     provide { Fresh } {
         with_root { root =>
-            let id = create(root, a_new("/shows", "a b.txt", 6, .Fail), "ada")?
+            let id = create(root, a_new("/shows", "a b.txt", 6, .Fail), files.permissions.Access.all("ada"))?
             assert names("$root/shows")? == "part"
-            assert write(root, id, "ada", 0, "abc")? == 3
+            assert write(root, id, files.permissions.Access.all("ada"), 0, "abc")? == 3
             // The answer got lost, and it comes again.
-            assert write(root, id, "ada", 0, "abc")? == 3
-            assert (try write(root, id, "ada", 4, "x")) == .Err(.Changed)
-            assert (try finish(root, id, "ada", .None)) == .Err(.Changed)
-            assert write(root, id, "ada", 3, "def")? == 6
-            assert (try write(root, id, "ada", 6, "g")) == .Err(.Bad)
-            assert (try write(root, id, "ada", std.u64.MAX, "g")) == .Err(.Bad)
-            assert finish(root, id, "ada", .None)? == "/shows/a b.txt"
+            assert write(root, id, files.permissions.Access.all("ada"), 0, "abc")? == 3
+            assert (try write(root, id, files.permissions.Access.all("ada"), 4, "x")) == .Err(.Changed)
+            assert (try finish(root, id, files.permissions.Access.all("ada"), .None)) == .Err(.Changed)
+            assert write(root, id, files.permissions.Access.all("ada"), 3, "def")? == 6
+            assert (try write(root, id, files.permissions.Access.all("ada"), 6, "g")) == .Err(.Bad)
+            assert (try write(root, id, files.permissions.Access.all("ada"), std.u64.MAX, "g")) == .Err(.Bad)
+            assert finish(root, id, files.permissions.Access.all("ada"), .None)? == "/shows/a b.txt"
             assert names("$root/shows")? == "a b.txt"
             assert std.sys.Fs.read_text("$root/shows/a b.txt")? == "abcdef"
             assert std.sys.Fs.stat("$root/shows/a b.txt")?.modified.ns == 1_600_000_000_000_000_000
-            assert (try finish(root, id, "ada", .None)) == .Err(.NotFound)
+            assert (try finish(root, id, files.permissions.Access.all("ada"), .None)) == .Err(.NotFound)
         }?
     }
 }
@@ -58,8 +58,8 @@ test "a file comes in parts, and has its name and time after the last" {
 test "an empty file is one too" {
     provide { Fresh } {
         with_root { root =>
-            let id = create(root, a_new("/", "empty", 0, .Fail), "ada")?
-            assert finish(root, id, "ada", .None)? == "/empty"
+            let id = create(root, a_new("/", "empty", 0, .Fail), files.permissions.Access.all("ada"))?
+            assert finish(root, id, files.permissions.Access.all("ada"), .None)? == "/empty"
             assert std.sys.Fs.stat("$root/empty")?.len == 0
         }?
     }
@@ -69,23 +69,23 @@ test "a taken name is never replaced unasked" {
     provide { Fresh } {
         with_root { root =>
             assert refusal(root, a_new("/", "film.mkv", 3, .Fail)) == "Error.Exists"
-            let both = create(root, a_new("/", "film.mkv", 3, .KeepBoth), "ada")?
-            let _ = write(root, both, "ada", 0, "new")?
-            assert finish(root, both, "ada", .None)? == "/film (2).mkv"
+            let both = create(root, a_new("/", "film.mkv", 3, .KeepBoth), files.permissions.Access.all("ada"))?
+            let _ = write(root, both, files.permissions.Access.all("ada"), 0, "new")?
+            assert finish(root, both, files.permissions.Access.all("ada"), .None)? == "/film (2).mkv"
 
             // It was free when it started.
-            let late = create(root, a_new("/", "late", 3, .Fail), "ada")?
-            let _ = write(root, late, "ada", 0, "new")?
+            let late = create(root, a_new("/", "late", 3, .Fail), files.permissions.Access.all("ada"))?
+            let _ = write(root, late, files.permissions.Access.all("ada"), 0, "new")?
             std.sys.write_text("$root/late", "first")?
-            assert (try finish(root, late, "ada", .None)) == .Err(.Exists)
+            assert (try finish(root, late, files.permissions.Access.all("ada"), .None)) == .Err(.Exists)
             assert std.sys.Fs.read_text("$root/late")? == "first"
-            assert finish(root, late, "ada", .Some(.Replace))? == "/late"
+            assert finish(root, late, files.permissions.Access.all("ada"), .Some(.Replace))? == "/late"
             assert std.sys.Fs.read_text("$root/late")? == "new"
             // What was replaced is in the trash.
             assert files.trash.list(0, 10)?.items[0].path == "/late"
 
-            let folder = create(root, a_new("/", "shows", 0, .Replace), "ada")?
-            assert (try finish(root, folder, "ada", .None)) == .Err(.Exists)
+            let folder = create(root, a_new("/", "shows", 0, .Replace), files.permissions.Access.all("ada"))?
+            assert (try finish(root, folder, files.permissions.Access.all("ada"), .None)) == .Err(.Exists)
         }?
     }
 }
@@ -103,11 +103,11 @@ test "nothing goes outside, and nobody goes on with another's" {
             assert refusal(root, a_new("/", "x", -1, .Fail)) == "Error.Bad"
             assert names(root)? == "film.mkv out shows"
 
-            let id = create(root, a_new("/", "x", 1, .Fail), "ada")?
-            assert (try write(root, id, "max", 0, "a")) == .Err(.NotFound)
-            assert (try finish(root, id, "max", .None)) == .Err(.NotFound)
-            assert (try cancel(root, id, "max")) == .Err(.NotFound)
-            cancel(root, id, "ada")?
+            let id = create(root, a_new("/", "x", 1, .Fail), files.permissions.Access.all("ada"))?
+            assert (try write(root, id, files.permissions.Access.all("max"), 0, "a")) == .Err(.NotFound)
+            assert (try finish(root, id, files.permissions.Access.all("max"), .None)) == .Err(.NotFound)
+            assert (try cancel(root, id, files.permissions.Access.all("max"))) == .Err(.NotFound)
+            cancel(root, id, files.permissions.Access.all("ada"))?
             assert names(root)? == "film.mkv out shows"
         }?
     }
@@ -116,14 +116,14 @@ test "nothing goes outside, and nobody goes on with another's" {
 test "what was left behind goes away after a day" {
     provide { Fresh } {
         with_root { root =>
-            let old = create(root, a_new("/shows", "old", 9, .Fail), "ada")?
-            let slow = create(root, a_new("/shows", "slow", 9, .Fail), "ada")?
+            let old = create(root, a_new("/shows", "old", 9, .Fail), files.permissions.Access.all("ada"))?
+            let slow = create(root, a_new("/shows", "slow", 9, .Fail), files.permissions.Access.all("ada"))?
             let _ = sql"UPDATE uploads SET created_at = 0".exec()?
             let past = std.sys.FileTime.At { value: std.time.Timestamp { ns: 1_000_000_000 } }
             std.sys.Fs.set_times("$root/shows/${part_name(old)}", past, past)?
-            let _ = create(root, a_new("/", "next", 1, .Fail), "ada")?
-            assert (try write(root, old, "ada", 0, "a")) == .Err(.NotFound)
-            assert write(root, slow, "ada", 0, "a")? == 1
+            let _ = create(root, a_new("/", "next", 1, .Fail), files.permissions.Access.all("ada"))?
+            assert (try write(root, old, files.permissions.Access.all("ada"), 0, "a")) == .Err(.NotFound)
+            assert write(root, slow, files.permissions.Access.all("ada"), 0, "a")? == 1
             assert names("$root/shows")? == "part"
         }?
     }

@@ -47,6 +47,13 @@ unzip -tq "$here/files.zip"
 rm -r "$here"
 echo "ok: it takes a file, and gives it back"
 
+token=$(ask --json '{"name":"smoke","folders":[{"path":"/","write":false}]}' "$address/api/tokens" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --json '{}' "$address/mcp")" = 401 ]
+curl --fail --silent --show-error --header "Authorization: Bearer $token" \
+    --json '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_text_file","arguments":{"path":"/hello.txt"}}}' \
+    "$address/mcp" | grep --quiet '"text":"hello'
+echo "ok: an agent reads a file"
+
 docker stop --time 10 "$name" >/dev/null
 code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 [ "$code" = 0 ] || { echo "stopped with $code"; docker logs "$name"; exit 1; }

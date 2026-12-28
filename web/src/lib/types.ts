@@ -2,6 +2,25 @@
 
 export type User = { username: string; role: "admin" | "member" };
 
+/** What may be done in a folder and in all that is in it. A folder in it can have its own. */
+export type Grant = { path: string; write: boolean };
+
+/** An admin has all folders, whatever is in `folders`. */
+export type Person = User & { id: number; folders: Grant[] };
+
+/** The times are in milliseconds since 1970. */
+export type Token = {
+  id: number;
+  name: string;
+  username: string;
+  folders: Grant[];
+  created: number;
+  /** 0 when it never ends. */
+  expires: number;
+  /** 0 when it wasn't used yet. */
+  used: number;
+};
+
 export type Entry = {
   name: string;
   /** `folder` and `file` also for links to them. `link` leads nowhere, and `other` is something like a socket. */
@@ -48,6 +67,8 @@ export type Transfer = {
   /** `asking` waits for an answer about names that are taken. */
   status: "waiting" | "running" | "stopping" | "asking" | "done" | "failed" | "cancelled";
   username: string;
+  /** The name of the token it was started with, or nothing. */
+  token: string;
   /** The folder where it goes. */
   target: string;
   /** The first of the things. */

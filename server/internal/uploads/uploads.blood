@@ -12,19 +12,20 @@ pub struct New { folder: str, name: str, size: i64, modified: i64, choice: files
 struct Upload { id: str, username: str, folder: str, name: str, size: i64, modified: i64, choice: str }
 
 /// Gets ready for a file, and returns the id of the upload. Fails now when the name is taken, and not after hours.
-pub fn create(root: str, new: New, username: str) -> str
+pub fn create(root: str, new: New, who: files.permissions.Access) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
     remove_forgotten(root)
     if new.size < 0 { fail .Bad }
     let folder = files.paths.clean(new.folder)?
     files.paths.check_name(new.name)?
+    files.access.check_change(root, who, files.paths.join(folder, new.name))?
     if files.paths.is_trash(root, folder, new.name)? { fail .BadName }
     if new.choice is .Fail && files.transfers.look_if_there(root, files.paths.join(folder, new.name))?.is_some() { fail .Exists }
     let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Failed })
     // First the row, so that no file is left that nobody knows of.
     let _ = sql"""
         INSERT INTO uploads (id, username, folder, name, size, modified, choice, created_at)
-        VALUES ($id, $username, $folder, ${new.name}, ${new.size}, ${new.modified}, ${word(new.choice)}, ${now_ms()})
+        VALUES ($id, ${who.username}, $folder, ${new.name}, ${new.size}, ${new.modified}, ${word(new.choice)}, ${now_ms()})
     """.exec() catch { _ => fail .Failed }
     let made = try files.paths.in_folder(root, folder) { place => {
         let file = std.sys.Fs.open("$place/${part_name(id)}", .CreateNew) catch { e => fail files.paths.from_io(e) }
@@ -38,9 +39,9 @@ pub fn create(root: str, new: New, username: str) -> str
 }
 
 /// Writes `bytes` at `offset`, and returns how much there is now. A part can come again, when its answer got lost.
-pub fn write(root: str, id: str, username: str, offset: u64, bytes: [u8]) -> u64
+pub fn write(root: str, id: str, who: files.permissions.Access, offset: u64, bytes: [u8]) -> u64
     needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
-    let upload = find(id, username)?
+    let upload = find(root, id, who)?
     let size = upload.size.to_u64()
     if offset > size || bytes.len() > size - offset { fail .Bad }
     files.paths.in_folder(root, upload.folder) { place => {
@@ -61,9 +62,9 @@ pub fn write(root: str, id: str, username: str, offset: u64, bytes: [u8]) -> u64
 }
 
 /// Gives the file its name, and returns its path. Another `choice` counts for this time.
-pub fn finish(root: str, id: str, username: str, choice: Option<files.transfers.Choice>) -> str
+pub fn finish(root: str, id: str, who: files.permissions.Access, choice: Option<files.transfers.Choice>) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
-    let upload = find(id, username)?
+    let upload = find(root, id, who)?
     let part = files.paths.join(upload.folder, part_name(id))
     files.paths.in_folder(root, upload.folder) { place => {
         let file = std.sys.Fs.open("$place/${part_name(id)}", .WriteOnlyNoFollow) catch { e => fail files.paths.from_io(e) }
@@ -88,22 +89,24 @@ pub fn finish(root: str, id: str, username: str, choice: Option<files.transfers.
             _ => fail .Exists,
         }
     }
-    files.transfers.place(root, username, part, target, replaces)?
+    files.transfers.place(root, who.username, part, target, replaces)?
     forget(id)
     target
 }
 
 /// Removes what came so far.
-pub fn cancel(root: str, id: str, username: str) needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
-    let upload = find(id, username)?
+pub fn cancel(root: str, id: str, who: files.permissions.Access) needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
+    let upload = find(root, id, who)?
     remove(root, upload)?
 }
 
-fn find(id: str, username: str) -> Upload needs { sql.Db } fails { files.paths.Error } {
+/// One that `who` started, and still may put there.
+fn find(root: str, id: str, who: files.permissions.Access) -> Upload needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
     let found = sql"""
-        SELECT id, username, folder, name, size, modified, choice FROM uploads WHERE id = $id AND username = $username
+        SELECT id, username, folder, name, size, modified, choice FROM uploads WHERE id = $id AND username = ${who.username}
     """.query_opt<Upload>() catch { _ => fail .Failed }
     let .Some(upload) = found else { fail .NotFound }
+    files.access.check_change(root, who, files.paths.join(upload.folder, upload.name))?
     upload
 }
 

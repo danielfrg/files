@@ -3,13 +3,13 @@ namespace files.tests
 
 /// `/large.mp4` has 5 MB, `/folder` is one, `/gone` isn't there, and all others have the text "hello world".
 layer TestContents: files.services.Contents {
-    fn look(path: str) -> files.contents.Found fails { files.paths.Error } {
-        if path == "/gone" { fail .NotFound }
+    fn look(who: files.permissions.Access, path: str) -> files.contents.Found fails { files.paths.Error } {
+        if path == "/gone" || !who.may(.Read, path) { fail .NotFound }
         let name = files.paths.split(path)?.1
         let size = if path == "/large.mp4" { 5_000_000u64 } else if path == "/folder" { 0 } else { 11 }
         files.contents.Found { name, kind: if path == "/folder" { "folder" } else { "file" }, size, modified: 9 }
     }
-    fn part(path: str, start: u64, len: u64) -> Vec<u8> fails { files.paths.Error } {
+    fn part(_who: files.permissions.Access, path: str, start: u64, len: u64) -> Vec<u8> fails { files.paths.Error } {
         if path == "/large.mp4" { return Vec.filled<u8>(len, 'x') }
         std.bytes.of_str("hello world"[start..start + len])
     }
@@ -38,20 +38,20 @@ layer TestTickets: files.downloads.Tickets {
 }
 
 layer TestUploads: files.services.Uploads {
-    fn create(new: files.uploads.New, username: str) -> str fails { files.paths.Error } {
+    fn create(who: files.permissions.Access, new: files.uploads.New) -> str fails { files.paths.Error } {
         if new.name == "taken" && new.choice is .Fail { fail .Exists }
-        "$username ${new.folder} ${new.name} ${new.size} ${new.modified}"
+        "${who.username} ${new.folder} ${new.name} ${new.size} ${new.modified}"
     }
-    fn write(id: str, _username: str, offset: u64, bytes: [u8]) -> u64 fails { files.paths.Error } {
+    fn write(_who: files.permissions.Access, id: str, offset: u64, bytes: [u8]) -> u64 fails { files.paths.Error } {
         if id != "u1" { fail .NotFound }
         offset + bytes.len()
     }
-    fn finish(id: str, _username: str, choice: Option<files.transfers.Choice>) -> str fails { files.paths.Error } {
+    fn finish(_who: files.permissions.Access, id: str, choice: Option<files.transfers.Choice>) -> str fails { files.paths.Error } {
         if id != "u1" { fail .NotFound }
         if choice is .None { fail .Exists }
         "/done"
     }
-    fn cancel(id: str, _username: str) fails { files.paths.Error } { if id != "u1" { fail .NotFound } }
+    fn cancel(_who: files.permissions.Access, id: str) fails { files.paths.Error } { if id != "u1" { fail .NotFound } }
 }
 
 fn bytes_of(res: http.Response) -> str { if res.body is .Bytes(bytes) { std.text.from_utf8_lossy(bytes) } else { "" } }
@@ -103,7 +103,7 @@ test "what can't be looked at says why" {
     provide { TestApp } {
         assert http.call(.Get, "/api/files?path=%2Ffolder", SESSION).status == 422
         assert http.call(.Get, "/api/files?path=%2Fgone", SESSION).status == 404
-        assert http.call(.Get, "/api/files?path=%2Fa", MEMBER).status == 403
+        assert http.call(.Get, "/api/files?path=%2Fa", MEMBER).status == 404
         assert http.call(.Get, "/api/files?path=%2Fa").status == 401
         assert http.call(.Get, "/api/files", SESSION).status >= 400
     }
@@ -117,7 +117,7 @@ test "a download gets an address first" {
         assert download(r#"{"paths":[]}"#).status == 422
         assert download(r#"{"paths":["/a","/gone"]}"#).status == 404
         assert download(r#"{"paths":["/a","/folder/a"]}"#).status == 409
-        assert http.call(.Post, "/api/downloads", "$MEMBER$JSON", r#"{"paths":["/a"]}"#).status == 403
+        assert http.call(.Post, "/api/downloads", "$MEMBER$JSON", r#"{"paths":["/a"]}"#).status == 404
 
         let film = http.call(.Get, "/api/downloads/film", SESSION)
         assert film.content_type == "application/octet-stream"
@@ -129,7 +129,7 @@ test "a download gets an address first" {
         assert many.content_type == "application/zip"
         assert many.header("Content-Disposition") == .Some("attachment; filename=\"files.zip\"; filename*=UTF-8''files.zip")
         assert http.call(.Get, "/api/downloads/none", SESSION).status == 404
-        assert http.call(.Get, "/api/downloads/film", MEMBER).status == 403
+        assert http.call(.Get, "/api/downloads/film", MEMBER).status == 404
     }
 }
 
@@ -155,9 +155,5 @@ test "a file is sent in parts" {
         assert upload("/u1/finish", "{}").status == 409
         assert body_of(upload("/u1/finish", r#"{"choice":"keep_both"}"#)) == r#"{"path":"/done"}"#
         assert upload("/u1/cancel", "").status == 204
-        for path in ["", "/u1/finish", "/u1/cancel"] {
-            assert http.call(.Post, "/api/uploads$path", "$MEMBER$JSON", r#"{"folder":"/","name":"a","size":5}"#).status == 403
-        }
-        assert http.call(.Post, "/api/uploads/u1/parts?offset=0", MEMBER, "abc").status == 403
     }
 }

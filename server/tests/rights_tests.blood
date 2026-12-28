@@ -1,0 +1,226 @@
+/// What users and tokens may do, with the real services on real files: through the API, and as an agent.
+namespace files.tests
+
+const ROOT_PASSWORD: str = "correct horse"
+
+/// In the root: `shows/film.txt` ("film"), `shows/kept/a.txt` ("a"), `private/b.txt` ("b"), and `shows/way`, a link to `private`.
+fn make_files(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/shows/kept")?
+    std.sys.Fs.create_dir("$root/private")?
+    std.sys.write_text("$root/shows/film.txt", "film")?
+    std.sys.write_text("$root/shows/kept/a.txt", "a")?
+    std.sys.write_text("$root/private/b.txt", "b")?
+    std.sys.Fs.symlink("../private", "$root/shows/way")?
+}
+
+test "users and tokens get their folders, and nothing else" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, files.transfers.Queue.Live, files.streams.Streams.Live,
+        files.downloads.Tickets.InMemory, files.accounts.Attempts.InMemory,
+    } {
+        let dir = std.r#test.TempDir.with_prefix("rights")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/root"
+        std.sys.Fs.create_dir(root)?
+        make_files(root)?
+        files.accounts.start(.Some("ada"), .Some(ROOT_PASSWORD))?
+        provide {
+            files.services.Accounts.Live, TestCookies, files.services.Files.In(root), files.services.Trash.In(root), files.services.Transfers.In(root),
+            files.services.Contents.In(root), files.services.Uploads.In(root), files.services.Status.Live, TestWeb, TestAssets,
+        } {
+            provide { files.bootstrap.App } {
+                scope {
+                    let database = fork { files.database.serve() }
+                    let worker = fork { files.bootstrap.work(root) }
+                    check_all(root)
+                    files.transfers.Queue.close()
+                    std.tasks.Task.join_ok<()>(move worker)
+                    files.database.Database.close()
+                    std.tasks.Task.join_ok<()>(move database)
+                }
+            }
+        }
+    }
+}
+
+fn check_all(root: str) needs { http.App, std.sys.Fs, std.sys.Clock } {
+    let ada = logged_in("ada", ROOT_PASSWORD)
+    let folders = r#"[{"path":"/shows","write":true},{"path":"/shows/kept","write":false}]"#
+    assert post(ada, "/api/users", "{\"username\":\"max\",\"password\":\"$ROOT_PASSWORD\",\"role\":\"member\",\"folders\":$folders}") == 200
+    let max = logged_in("max", ROOT_PASSWORD)
+    check_member(root, max)
+    let reader = new_token(max, r#"[{"path":"/","write":false}]"#)
+    let writer = new_token(max, r#"[{"path":"/","write":true}]"#)
+    check_reader(reader)
+    check_agent(root, writer)
+    check_transfers(root, ada, max, reader, writer)
+    check_end(ada, max, writer)
+}
+
+fn check_member(root: str, max: str) needs { http.App, std.sys.Fs } {
+    let top = body_of(http.call(.Get, "/api/folders?path=%2F", max))
+    assert top.contains(r#""name":"shows""#) && !top.contains("private")
+    for (path, status) in [("shows", 200u16), ("shows%2Fkept", 200), ("private", 404), ("shows%2Fway", 404), ("none", 404)] {
+        assert "$path ${http.call(.Get, "/api/folders?path=%2F$path", max).status}" == "$path $status"
+    }
+    assert !body_of(http.call(.Get, "/api/folders?path=%2Fprivate", max)).contains(root)
+    for (path, status) in [("/shows/new", 201u16), ("/shows/kept/new", 403), ("/new", 403), ("/private/new", 404), ("/shows/way/new", 404)] {
+        assert "$path ${post(max, "/api/folders", "{\"path\":\"$path\"}")}" == "$path $status"
+    }
+    // A folder with something in it that they may not change stays where it is.
+    assert post(max, "/api/rename", r#"{"path":"/shows","name":"other"}"#) == 403
+    assert post(max, "/api/rename", r#"{"path":"/shows/kept","name":"other"}"#) == 403
+    let trashed = http.call(.Post, "/api/trash", "$max$JSON", r#"{"paths":["/shows/kept/a.txt","/private/b.txt"]}"#)
+    assert body_of(trashed).contains("not_yours") && body_of(trashed).contains("not_found")
+    assert (try std.sys.Fs.stat("$root/shows/kept/a.txt")) is .Ok(_)
+    assert (try std.sys.Fs.stat("$root/private/b.txt")) is .Ok(_)
+    assert http.call(.Get, "/api/users", max).status == 403
+    assert post(max, "/api/trash/empty", r#"{"until":12}"#) == 403
+    assert post(max, "/api/users/2", r#"{"role":"admin","folders":[]}"#) == 403
+}
+
+fn check_reader(token: str) needs { http.App } {
+    assert http.call(.Get, "/api/folders?path=%2Fshows", token).status == 200
+    assert http.call(.Get, "/api/folders?path=%2Fprivate", token).status == 404
+    assert post(token, "/api/folders", r#"{"path":"/shows/no"}"#) == 403
+    assert post(token, "/api/tokens", r#"{"name":"more","folders":[{"path":"/","write":true}]}"#) == 403
+    let listed = body_of(ask_mcp(token, "tools/list", "{}"))
+    assert listed.contains("\"list_folder\"") && !listed.contains("\"trash\"") && !listed.contains("\"write_text_file\"")
+    // Those it doesn't get to see don't work either.
+    assert tool(token, "write_text_file", r#"{"path":"/shows/no.txt","text":"a"}"#) == "error: You may not change this"
+}
+
+fn check_agent(root: str, token: str) needs { http.App, std.sys.Fs } {
+    assert body_of(ask_mcp(token, "tools/list", "{}")).contains("\"write_text_file\"")
+    assert tool(token, "list_folder", r#"{"path":"/private"}"#) == "error: It isn't there"
+    assert tool(token, "list_folder", r#"{"path":"/shows"}"#).contains("film.txt")
+    assert tool(token, "list_folder", r#"{"path":"/shows","limit":1}"#).contains("\"total\":")
+    assert tool(token, "read_text_file", r#"{"path":"/shows/film.txt"}"#) == "ok: film"
+    assert tool(token, "read_text_file", r#"{"path":"/shows/way/b.txt"}"#) == "error: It isn't there"
+    assert tool(token, "read_text_file", r#"{"path":"/shows"}"#) == "error: It isn't a file"
+    let found = tool(token, "search", r#"{"text":".txt"}"#)
+    assert found.contains("/shows/film.txt") && found.contains("/shows/kept/a.txt") && !found.contains("b.txt")
+    assert tool(token, "get_properties", r#"{"path":"/shows/kept"}"#).contains("\"writable\":false")
+
+    assert tool(token, "write_text_file", r#"{"path":"/shows/note.txt","text":"one"}"#) == r#"ok: {"path":"/shows/note.txt"}"#
+    assert tool(token, "write_text_file", r#"{"path":"/shows/note.txt","text":"two"}"#) == "error: There is already something with this name"
+    assert content("$root/shows/note.txt") == "one"
+    assert tool(token, "write_text_file", r#"{"path":"/shows/note.txt","text":"two","replace":true}"#) == r#"ok: {"path":"/shows/note.txt"}"#
+    assert content("$root/shows/note.txt") == "two"
+    assert tool(token, "write_text_file", r#"{"path":"/shows/kept/note.txt","text":"a"}"#) == "error: You may not change this"
+    assert tool(token, "write_text_file", r#"{"path":"/shows/empty.txt","text":""}"#).starts_with("ok")
+    assert tool(token, "read_text_file", r#"{"path":"/shows/empty.txt"}"#) == "ok: "
+
+    // What was replaced is in the trash, and comes back when its name is free.
+    let deleted = tool(token, "list_trash", "{}")
+    assert deleted.contains("/shows/note.txt")
+    assert tool(token, "trash", r#"{"paths":["/shows/note.txt"]}"#).starts_with("ok")
+    assert tool(token, "trash", r#"{"paths":["/shows/kept"]}"#).starts_with("error")
+    assert (try std.sys.Fs.stat("$root/shows/note.txt")) is .Err(_)
+    assert tool(token, "restore", r#"{"ids":["none"]}"#).starts_with("error")
+
+    // Letters aren't cut in half, wherever a part ends.
+    let text = "añ€😀b"
+    assert tool(token, "write_text_file", "{\"path\":\"/shows/letters.txt\",\"text\":\"$text\"}").starts_with("ok")
+    for limit in 4..12 { assert in_parts(token, "/shows/letters.txt", limit) == text }
+
+    assert tool(token, "list_folder", "{}").starts_with("error: Wrong argument")
+    assert tool(token, "list_folder", r#"{"path":"/shows","deep":true}"#).starts_with("error: Wrong argument")
+    assert tool(token, "copy", r#"{"paths":["/shows/film.txt"],"target":"/shows/new","on_conflict":"ask"}"#).starts_with("error: on_conflict")
+    assert body_of(ask_mcp(token, "tools/call", r#"{"name":"empty_trash","arguments":{}}"#)).contains("Unknown tool: empty_trash")
+}
+
+fn check_transfers(root: str, ada: str, max: str, reader: str, writer: str) needs { http.App, std.sys.Fs, std.sys.Clock } {
+    assert tool(writer, "copy", r#"{"paths":["/private/b.txt"],"target":"/shows/new"}"#) == "error: It isn't there"
+    assert tool(writer, "copy", r#"{"paths":["/shows/film.txt"],"target":"/shows/kept"}"#) == "error: You may not change this"
+    assert tool(writer, "move", r#"{"paths":["/shows/kept/a.txt"],"target":"/shows/new"}"#) == "error: You may not change this"
+    let started = tool(writer, "copy", r#"{"paths":["/shows/kept/a.txt"],"target":"/shows/new"}"#)
+    assert started.contains("\"token\":\"agent\"")
+    let status = ""
+    for _ in 0..500 {
+        status = tool(writer, "get_transfer", r#"{"id":1}"#)
+        if status.contains("\"status\":\"done\"") { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    assert status.contains("\"status\":\"done\"")
+    assert content("$root/shows/new/a.txt") == "a"
+    // People see what was done for them, and tokens only what they did.
+    assert body_of(http.call(.Get, "/api/transfers", max)).contains("\"id\":1")
+    assert body_of(http.call(.Get, "/api/transfers", ada)).contains("\"id\":1")
+    assert !body_of(http.call(.Get, "/api/transfers", reader)).contains("\"id\":1")
+    assert tool(reader, "get_transfer", r#"{"id":1}"#).starts_with("error")
+}
+
+fn check_end(ada: str, max: str, writer: str) needs { http.App } {
+    // Fewer folders for the user are fewer for the token, at once.
+    assert post(ada, "/api/users/2", r#"{"role":"member","folders":[{"path":"/private","write":false}]}"#) == 200
+    assert tool(writer, "read_text_file", r#"{"path":"/shows/film.txt"}"#) == "error: It isn't there"
+    assert tool(writer, "read_text_file", r#"{"path":"/private/b.txt"}"#) == "ok: b"
+    assert post(ada, "/api/users/1", r#"{"role":"member","folders":[]}"#) == 409
+    assert post(ada, "/api/users/1/remove", "{}") == 409
+    assert post(ada, "/api/users/2/remove", "{}") == 200
+    assert http.call(.Get, "/api/status", max).status == 401
+    assert ask_mcp(writer, "tools/list", "{}").status == 401
+}
+
+/// The header with a new session.
+fn logged_in(username: str, password: str) -> str needs { http.App } {
+    let res = http.call(.Post, "/login", JSON, "{\"username\":\"$username\",\"password\":\"$password\"}")
+    let cookie = res.header("Set-Cookie") ?? ""
+    "Cookie: ${cookie[0..cookie.find(";") ?? 0]}\r\n"
+}
+
+@derive(std.Json)
+struct Made { token: str }
+
+/// The header with a new token, called `agent`.
+fn new_token(session: str, folders: str) -> str needs { http.App } {
+    let made: Option<Made> = try std.json.decode<Made>(body_of(http.call(.Post, "/api/tokens", "$session$JSON", "{\"name\":\"agent\",\"folders\":$folders}")))
+    "Authorization: Bearer ${if made is .Some(m) { m.token.clone() } else { "" }}\r\n"
+}
+
+fn post(who: str, path: str, body: str) -> u16 needs { http.App } { http.call(.Post, path, "$who$JSON", body).status }
+
+fn ask_mcp(token: str, method: str, params: str) -> http.Response needs { http.App } {
+    http.call(.Post, "/mcp", "$token$JSON", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}")
+}
+
+@derive(std.Json)
+struct ToolReply { result: ToolResult }
+
+@derive(std.Json)
+struct ToolResult { content: Vec<ToolText>, isError: bool }
+
+@derive(std.Json)
+struct ToolText { text: str }
+
+fn use_tool(token: str, name: str, arguments: str) -> Option<ToolResult> needs { http.App } {
+    let reply: Option<ToolReply> = try std.json.decode<ToolReply>(body_of(ask_mcp(token, "tools/call", "{\"name\":\"$name\",\"arguments\":$arguments}")))
+    let .Some(found) = move reply else { return .None }
+    .Some(found.result)
+}
+
+/// `ok` or `error`, and the first thing the tool says.
+fn tool(token: str, name: str, arguments: str) -> str needs { http.App } {
+    let .Some(result) = use_tool(token, name, arguments) else { return "no answer" }
+    "${if result.isError { "error" } else { "ok" }}: ${result.content[0].text}"
+}
+
+/// A text read by going on where each part says.
+fn in_parts(token: str, path: str, limit: u64) -> str needs { http.App } {
+    let all = ""
+    let offset = "0"
+    for _ in 0..20 {
+        let .Some(part) = use_tool(token, "read_text_file", "{\"path\":\"$path\",\"offset\":$offset,\"limit\":$limit}") else { return "no answer" }
+        all = "$all${part.content[0].text}"
+        if part.content.len() == 1 { return all }
+        let more = part.content[1].text.clone()
+        offset = more[(more.find("offset ") ?? 0) + 7..more.len()].clone()
+    }
+    "$all, and no end"
+}
+
+fn content(place: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(place)
+    text ?? "nothing"
+}

@@ -1,0 +1,158 @@
+namespace files.accounts
+
+const OTHER: str = "battery staple"
+
+fn grant(path: str, write: bool) -> files.permissions.Grant { files.permissions.Grant { path: path.clone(), write } }
+
+fn failure<T>(result: Result<T, Error>) -> str { if result is .Err(e) { name_of(e) } else { "" } }
+
+/// Ada, an admin, and Max, who may read `/shows`. Returns the id of Max.
+fn two() -> i64 needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Error } {
+    start(.Some("ada"), .Some(PASSWORD))?
+    add_user("Max", PASSWORD, "member", [grant("/shows/", false)])?
+}
+
+fn as_ada() -> files.permissions.Access { files.permissions.Access.all("ada") }
+
+fn a_token(folders: [files.permissions.Grant]) -> NewToken { NewToken { name: " backup ", folders: folders.to_vec(), expires: 0 } }
+
+test "a member has the folders they were given" {
+    provide { Fresh } {
+        let max = two()?
+        let access = user_of(log_in("max", PASSWORD)?)?
+        assert access == .Some(files.permissions.Access { user_id: max, username: "Max", role: "member", token_id: 0, token: "", limits: [[grant("/shows", false)]] })
+        change_user(max, "member", [grant("/a", false), grant("/b", true), grant("/a", true)])?
+        assert users()?[1].folders == [grant("/b", true), grant("/a", true)]
+        change_user(max, "admin", [])?
+        assert user_of(log_in("max", PASSWORD)?)?.map({ move a => a.has_everything() }) == .Some(true)
+    }
+}
+
+test "a user needs a new name, a password and a role" {
+    provide { Fresh } {
+        let _max = two()?
+        for (name, password, role, path) in [
+            ("MAX", PASSWORD, "member", "/a"), ("", PASSWORD, "member", "/a"), ("eve", "short", "member", "/a"), ("eve", PASSWORD, "boss", "/a"),
+            ("eve", PASSWORD, "member", "a/.."),
+        ] { assert failure(try add_user(name, password, role, [grant(path, false)])) == "Invalid" }
+        assert users()?.len() == 2
+    }
+}
+
+test "the last admin stays" {
+    provide { Fresh } {
+        let max = two()?
+        assert failure(try remove_user(1)) == "LastAdmin"
+        assert failure(try change_user(1, "member", [])) == "LastAdmin"
+        assert failure(try remove_user(9)) == "NotFound"
+        assert failure(try change_user(9, "member", [])) == "NotFound"
+        assert refusal("ada", PASSWORD) == ""
+        change_user(max, "admin", [])?
+        remove_user(1)?
+        assert failure(try remove_user(max)) == "LastAdmin"
+    }
+}
+
+test "removing a user ends their sessions and tokens" {
+    provide { Fresh } {
+        let max = two()?
+        let session = log_in("max", PASSWORD)?
+        let .Some(access) = user_of(session)? else { return std.r#test.fail_msg("no session") }
+        let token = add_token(access, a_token([grant("/", true)]))?
+        remove_user(max)?
+        assert user_of(session)?.is_none()
+        assert holder_of(token)?.is_none()
+        assert rights_of("Max", 0)?.is_none()
+        assert refusal("max", PASSWORD) == "WrongLogin"
+    }
+}
+
+test "another password ends all sessions and tokens but the one that asks" {
+    provide { Fresh } {
+        let max = two()?
+        let here = log_in("ada", PASSWORD)?
+        let there = log_in("ada", PASSWORD)?
+        let token = add_token(as_ada(), a_token([grant("/", true)]))?
+        assert failure(try change_password(as_ada(), here, "wrong", OTHER)) == "Invalid"
+        assert failure(try change_password(as_ada(), here, PASSWORD, "short")) == "Invalid"
+        assert user_of(there)?.is_some()
+        change_password(as_ada(), here, PASSWORD, OTHER)?
+        assert user_of(here)?.is_some()
+        assert user_of(there)?.is_none()
+        assert holder_of(token)?.is_none()
+        assert refusal("ada", PASSWORD) == "WrongLogin"
+        assert refusal("ada", OTHER) == ""
+        let session = log_in("max", PASSWORD)?
+        set_password(max, OTHER)?
+        assert user_of(session)?.is_none()
+        assert refusal("max", OTHER) == ""
+        assert failure(try set_password(9, OTHER)) == "NotFound"
+    }
+}
+
+test "nobody can try all passwords by changing it" {
+    provide { Fresh } {
+        let _max = two()?
+        for _ in 0..5 { assert failure(try change_password(as_ada(), "", "wrong", OTHER)) == "Invalid" }
+        assert failure(try change_password(as_ada(), "", PASSWORD, OTHER)) == "TooMany"
+    }
+}
+
+test "a token is limited by its folders and by its user, at any time" {
+    provide { Fresh } {
+        let max = two()?
+        let .Some(access) = user_of(log_in("max", PASSWORD)?)? else { return std.r#test.fail_msg("no session") }
+        let token = add_token(access, a_token([grant("/", true)]))?
+        assert token.len() == 70 && token.starts_with("files_")
+        let .Some(held) = holder_of(token)? else { return std.r#test.fail_msg("no token") }
+        assert (held.username.clone(), held.token.clone(), held.token_id) == ("Max", "backup", 1)
+        assert held.may(.Read, "/shows/a")
+        assert !held.may(.Write, "/shows/a")
+        assert !held.may(.Read, "/other")
+        change_user(max, "member", [grant("/other", true)])?
+        let .Some(later) = holder_of(token)? else { return std.r#test.fail_msg("no token") }
+        assert later.may(.Write, "/other") && !later.may(.Read, "/shows")
+        assert rights_of("Max", 1)? == .Some(later)
+        for wrong in ["", "files_", "nonsense", "files_${std.text.repeat("0", 64)}"] { assert holder_of(wrong)?.is_none() }
+        // One isn't the other.
+        assert user_of(token)?.is_none()
+        assert holder_of(log_in("max", PASSWORD)?)?.is_none()
+        assert sql"SELECT count(*) FROM tokens WHERE token_hash = $token".scalar<i64>()? == 0
+    }
+}
+
+test "a token ends when it should, and when it is removed" {
+    provide { Fresh } {
+        let _max = two()?
+        std.sys.Clock.Test.advance(std.time.seconds(7200))
+        let new = a_token([grant("/", false)])
+        new.expires = now_ms() + 1000
+        let short = add_token(as_ada(), new)?
+        let long = add_token(as_ada(), a_token([grant("/", false)]))?
+        assert holder_of(short)?.is_some()
+        std.sys.Clock.Test.advance(std.time.seconds(2))
+        assert holder_of(short)?.is_none()
+        assert rights_of("ada", 1)?.is_none()
+        assert holder_of(long)?.is_some()
+        assert tokens(as_ada())?[0].used > 0
+        remove_token(as_ada(), 2)?
+        assert holder_of(long)?.is_none()
+        assert failure(try remove_token(as_ada(), 2)) == "NotFound"
+        assert failure(try add_token(as_ada(), new)) == "Invalid"
+        assert failure(try add_token(as_ada(), a_token([]))) == "Invalid"
+    }
+}
+
+test "people see and remove their own tokens, and an admin all" {
+    provide { Fresh } {
+        let _max = two()?
+        let .Some(max) = user_of(log_in("max", PASSWORD)?)? else { return std.r#test.fail_msg("no session") }
+        let _ = add_token(as_ada(), a_token([grant("/", true)]))?
+        let _ = add_token(max, a_token([grant("/shows", false)]))?
+        assert tokens(max)?.len() == 1
+        assert tokens(as_ada())?.len() == 2
+        assert failure(try remove_token(max, 1)) == "NotFound"
+        remove_token(as_ada(), 2)?
+        assert tokens(max)?.is_empty()
+    }
+}

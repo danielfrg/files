@@ -13,35 +13,36 @@ pub struct Paths { paths: Vec<str> }
 pub struct Ids { ids: Vec<str> }
 
 @derive(std.Json)
-struct Done { id: str, path: str }
+pub struct Done { id: str, path: str }
 
 @derive(std.Json)
-struct Undone { id: str, path: str, code: str, detail: str }
+pub struct Undone { id: str, path: str, code: str, detail: str }
 
 /// One that goes wrong doesn't stop the others.
 @derive(std.Json)
-struct Outcome { done: Vec<Done>, failed: Vec<Undone> }
+pub struct Outcome { done: Vec<Done>, failed: Vec<Undone> }
 
 pub fn put(req: http.Request, input: Paths) -> http.Response needs { files.services.Trash, files.services.Accounts } {
     if input.paths.len() > MAX_AT_ONCE { return too_many() }
-    let me = files.handlers.permitted(req, .Read, "/") catch { e => return e.answer }
-    for path in input.paths { let _me = files.handlers.permitted(req, .Write, path) catch { e => return e.answer } }
-    outcome(files.services.Trash.put(input.paths, me.username))
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    outcome(files.services.Trash.put(who, input.paths))
 }
 
 pub fn show(req: http.Request, offset: Option<u64>, limit: Option<u64>) -> http.Response needs { files.services.Trash, files.services.Accounts } {
-    let _me = files.handlers.permitted(req, .Read, "/") catch { e => return e.answer }
-    let trashed = files.services.Trash.list(offset ?? 0, std.num.min(limit ?? DEFAULT_LIMIT, MAX_LIMIT)) catch { e => return files.handlers.of_path(e) }
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    let trashed = files.services.Trash.list(who, offset ?? 0, std.num.min(limit ?? DEFAULT_LIMIT, MAX_LIMIT)) catch { e => return files.handlers.of_path(e) }
     http.Response.json(200, trashed).with_header("Cache-Control", "no-store")
 }
 
 pub fn restore(req: http.Request, input: Ids) -> http.Response needs { files.services.Trash, files.services.Accounts } {
     if input.ids.len() > MAX_AT_ONCE { return too_many() }
-    let _me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
-    outcome(files.services.Trash.restore(input.ids))
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    outcome(files.services.Trash.restore(who, input.ids))
 }
 
-fn outcome(moved: [files.trash.Moved]) -> http.Response {
+fn outcome(moved: [files.trash.Moved]) -> http.Response { http.Response.json(200, outcome_of(moved)) }
+
+pub fn outcome_of(moved: [files.trash.Moved]) -> Outcome {
     let done: Vec<Done> = []
     let failed: Vec<Undone> = []
     for one in moved {
@@ -52,7 +53,7 @@ fn outcome(moved: [files.trash.Moved]) -> http.Response {
             done.push(Done { id: one.id.clone(), path: one.path.clone() })
         }
     }
-    http.Response.json(200, Outcome { done, failed })
+    Outcome { done, failed }
 }
 
 fn too_many() -> http.Response { files.handlers.problem(422, "too_many", "At most $MAX_AT_ONCE at once") }

@@ -9,20 +9,16 @@ const SESSION_MS: i64 = 2_592_000_000
 /// When a session was last used is only saved this often.
 const SEEN_MS: i64 = 3_600_000
 
-@derive(std.Json, Eq, Show)
-pub struct User {
-    id: i64,
-    username: str,
-    /// `admin`, or `member`.
-    role: str,
-}
-
 @derive(Eq, Show)
 pub enum Error {
     WrongLogin,
     /// Too many wrong passwords. Another one can be tried in `seconds`.
     TooMany { seconds: u64 },
     Invalid { message: str },
+    /// There is no such user or token.
+    NotFound,
+    /// Nobody could manage the users any more.
+    LastAdmin,
     /// The database can't be used.
     Storage { message: str },
 }
@@ -34,20 +30,11 @@ pub fn start(username: Option<str>, password: Option<str>)
     sql.migrate(files.database.TABLES) catch { e => fail storage(e) }
     let users = sql"SELECT count(*) FROM users".scalar<i64>() catch { e => fail storage(e) }
     if users > 0 { return }
-    if username is .Some(name) && password is .Some(secret) { return add_user(name, secret, "admin")? }
+    if username is .Some(name) && password is .Some(secret) { 
+        let _id = add_user(name, secret, "admin", [])?
+        return
+    }
     fail .Invalid { message: "there are no users: set FILES_ADMIN_USERNAME and FILES_ADMIN_PASSWORD for the first one" }
-}
-
-fn add_user(username: str, password: str, role: str) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Error } {
-    let name = username.trim().clone()
-    if name.is_empty() || name.len() > MAX_USERNAME { fail .Invalid { message: "a username has 1 to $MAX_USERNAME characters" } }
-    if password.len() < MIN_PASSWORD { fail .Invalid { message: "a password has at least $MIN_PASSWORD characters" } }
-    let key = std.text.lower(name)
-    let hashed = hash_password(password)?
-    let now = now_ms()
-    let _ = sql"""
-        INSERT INTO users (username, name_key, password, role, created_at) VALUES ($name, $key, $hashed, $role, $now)
-    """.exec() catch { e => fail storage(e) }
 }
 
 @derive(sql.Row)
@@ -81,13 +68,13 @@ pub fn log_in(username: str, password: str) -> str
 }
 
 @derive(sql.Row)
-struct Seen { id: i64, username: str, role: str, seen_at: i64 }
+struct Seen { id: i64, username: str, role: str, folders: str, seen_at: i64 }
 
 /// Whose session this is, if it is one.
-pub fn user_of(token: str) -> Option<User> needs { sql.Db, std.sys.Clock } fails { Error } {
+pub fn user_of(token: str) -> Option<files.permissions.Access> needs { sql.Db, std.sys.Clock } fails { Error } {
     let hashed = hash_token(token)
     let found = sql"""
-        SELECT users.id, users.username, users.role, sessions.seen_at FROM sessions
+        SELECT users.id, users.username, users.role, users.folders, sessions.seen_at FROM sessions
         JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = $hashed
     """.query_as<Seen>() catch { e => fail storage(e) }
     if found.is_empty() { return .None }
@@ -97,7 +84,7 @@ pub fn user_of(token: str) -> Option<User> needs { sql.Db, std.sys.Clock } fails
     if unused > SEEN_MS {
         let _ = sql"UPDATE sessions SET seen_at = $now WHERE token_hash = $hashed".exec() catch { e => fail storage(e) }
     }
-    .Some(User { id: found[0].id, username: found[0].username.clone(), role: found[0].role.clone() })
+    .Some(access_of(found[0].id, found[0].username, found[0].role, found[0].folders))
 }
 
 pub fn log_out(token: str) needs { sql.Db } fails { Error } {

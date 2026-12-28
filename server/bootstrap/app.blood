@@ -15,7 +15,8 @@ pub bundle App = { files.routes.Gate, files.routes.Web.Http.App, WebHandlers, Ap
 pub layer WebHandlers: files.routes.Web
     needs {
         files.routes.Api, files.services.Accounts, files.services.CookieRules, files.services.Status,
-        files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
+        files.services.WebFiles, files.inertia.Assets, std.sys.Fs, files.services.Files, files.services.Transfers, files.services.Trash,
+        files.services.Contents, files.services.Uploads,
     } {
     fn desktop(req: http.Request) -> http.Response { files.handlers.desktop.show(req) }
     fn login(req: http.Request) -> http.Response { files.handlers.sessions.create(req) }
@@ -23,6 +24,7 @@ pub layer WebHandlers: files.routes.Web
     fn log_out(req: http.Request) -> http.Response { files.handlers.sessions.destroy(req) }
     fn asset(file: str) -> http.Response fails { std.NotFound } { files.handlers.assets.show(file)? }
     fn health() -> str { files.handlers.health.show() }
+    fn mcp(req: http.Request, bytes: [u8]) -> http.Response { files.handlers.mcp.answer(req, bytes) }
     fn api(mut r: http.At<files.routes.Api.Http.Routes>) -> http.Response { files.routes.Api.Http.handle(mut r) }
 }
 
@@ -55,6 +57,14 @@ pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.s
     fn write_upload(req: http.Request, id: str, offset: u64, bytes: [u8]) -> http.Response { files.handlers.api.uploads.write(req, id, offset, bytes) }
     fn finish_upload(req: http.Request, id: str, input: files.handlers.api.uploads.Last) -> http.Response { files.handlers.api.uploads.finish(req, id, input) }
     fn cancel_upload(req: http.Request, id: str) -> http.Response { files.handlers.api.uploads.cancel(req, id) }
+    fn users(req: http.Request) -> http.Response { files.handlers.api.users.index(req) }
+    fn create_user(req: http.Request, input: files.handlers.api.users.NewUser) -> http.Response { files.handlers.api.users.create(req, input) }
+    fn update_user(req: http.Request, id: i64, input: files.handlers.api.users.Change) -> http.Response { files.handlers.api.users.update(req, id, input) }
+    fn remove_user(req: http.Request, id: i64) -> http.Response { files.handlers.api.users.remove(req, id) }
+    fn change_password(req: http.Request, input: files.handlers.api.users.NewPassword) -> http.Response { files.handlers.api.users.change_password(req, input) }
+    fn tokens(req: http.Request) -> http.Response { files.handlers.api.tokens.index(req) }
+    fn create_token(req: http.Request, input: files.handlers.api.tokens.NewToken) -> http.Response { files.handlers.api.tokens.create(req, input) }
+    fn remove_token(req: http.Request, id: i64) -> http.Response { files.handlers.api.tokens.remove(req, id) }
 }
 
 /// Answers the `.Worker` routes on the pool, with the same app as the others.
@@ -151,8 +161,8 @@ fn wake(server: http.ServerHandle) needs { files.streams.Streams } {
 }
 
 /// Does the transfers, through the one connection to the database.
-fn work(root: str) needs { files.database.Database, files.transfers.Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    provide { files.database.Shared } { files.transfers.work(root) }
+pub fn work(root: str) needs { files.database.Database, files.transfers.Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    provide { files.database.Shared } { provide { files.transfers.Rights.Live } { files.transfers.work(root) } }
 }
 
 fn join_all(move tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {

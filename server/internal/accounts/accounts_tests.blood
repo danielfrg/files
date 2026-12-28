@@ -6,7 +6,7 @@ bundle Fresh = { sql.sqlite.Memory, std.sys.Clock.Test, std.sys.Random.Live, Att
 
 /// The name of the error, without its details.
 fn name_of(error: Error) -> str {
-    match error { .WrongLogin => "WrongLogin", .TooMany { .. } => "TooMany", .Invalid { .. } => "Invalid", .Storage { .. } => "Storage" }
+    match error { .WrongLogin => "WrongLogin", .TooMany { .. } => "TooMany", .NotFound => "NotFound", .LastAdmin => "LastAdmin", .Invalid { .. } => "Invalid", .Storage { .. } => "Storage" }
 }
 
 fn refusal(username: str, password: str) -> str
@@ -36,7 +36,7 @@ test "the first start makes an admin, and later ones ignore the settings" {
     provide { Fresh } {
         start(.Some("Ada"), .Some(PASSWORD))?
         let user = user_of(log_in("Ada", PASSWORD)?)?
-        assert user == .Some(User { id: 1, username: "Ada", role: "admin" })
+        assert user == .Some(files.permissions.Access.all("Ada"))
         start(.Some("eve"), .Some("another password"))?
         start(.None, .None)?
         assert refusal("eve", "another password") == "WrongLogin"

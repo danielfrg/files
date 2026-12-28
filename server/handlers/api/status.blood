@@ -5,8 +5,7 @@ namespace files.handlers.api.status
 struct Status { name: str, version: str, user: files.handlers.sessions.Me }
 
 pub fn show(req: http.Request) -> http.Response needs { files.services.Accounts, files.services.Status } {
-    let user = files.handlers.sessions.current(req) catch { e => return files.handlers.of_account(e) }
-    let .Some(me) = user else { return files.handlers.logged_out() }
-    http.Response.json(200, Status { name: files.services.Status.name(), version: files.services.Status.version(), user: me })
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    http.Response.json(200, Status { name: files.services.Status.name(), version: files.services.Status.version(), user: files.handlers.sessions.Me.of(who) })
         .with_header("Cache-Control", "no-store")
 }

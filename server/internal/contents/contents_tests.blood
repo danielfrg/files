@@ -44,15 +44,15 @@ fn sent(root: str, source: files.streams.Source) -> (Vec<u8>, files.streams.Take
 test "a part of a file" {
     provide { Fresh } {
         with_root { root =>
-            assert part(root, "/film", 2, 3)? == std.bytes.of_str("234")
-            assert part(root, "/film", 8, 30)? == std.bytes.of_str("89")
-            assert part(root, "/film", 30, 3)?.is_empty()
-            assert (try part(root, "/shows", 0, 1)) is .Err(.NotFile)
-            assert (try part(root, "/out/keep", 0, 1)) is .Err(.Outside)
-            assert (try part(root, "/none", 0, 1)) is .Err(.NotFound)
-            assert look(root, "/film")?.size == 10
-            assert look(root, "/shows")?.kind == "folder"
-            assert (try look(root, "/out")) is .Err(.Outside)
+            assert part(root, files.permissions.Access.all("ada"), "/film", 2, 3)? == std.bytes.of_str("234")
+            assert part(root, files.permissions.Access.all("ada"), "/film", 8, 30)? == std.bytes.of_str("89")
+            assert part(root, files.permissions.Access.all("ada"), "/film", 30, 3)?.is_empty()
+            assert (try part(root, files.permissions.Access.all("ada"), "/shows", 0, 1)) is .Err(.NotFile)
+            assert (try part(root, files.permissions.Access.all("ada"), "/out/keep", 0, 1)) is .Err(.Outside)
+            assert (try part(root, files.permissions.Access.all("ada"), "/none", 0, 1)) is .Err(.NotFound)
+            assert look(root, files.permissions.Access.all("ada"), "/film")?.size == 10
+            assert look(root, files.permissions.Access.all("ada"), "/shows")?.kind == "folder"
+            assert (try look(root, files.permissions.Access.all("ada"), "/out")) is .Err(.Outside)
         }?
     }
 }
@@ -60,8 +60,8 @@ test "a part of a file" {
 test "a file is streamed from a place to another" {
     provide { Fresh } {
         with_root { root =>
-            let found = look(root, "/film")?
-            let (bytes, ended) = sent(root, .File { path: "/film", start: 2, end: 9, size: 10, modified: found.modified })
+            let found = look(root, files.permissions.Access.all("ada"), "/film")?
+            let (bytes, ended) = sent(root, .File { who: files.permissions.Access.all("ada"), path: "/film", start: 2, end: 9, size: 10, modified: found.modified })
             assert ended == .Done
             assert bytes == std.bytes.of_str("2345678")
         }?
@@ -71,7 +71,7 @@ test "a file is streamed from a place to another" {
 test "a file that changed isn't glued to what it was" {
     provide { Fresh } {
         with_root { root =>
-            let (_bytes, ended) = sent(root, .File { path: "/film", start: 2, end: 9, size: 10, modified: 5 })
+            let (_bytes, ended) = sent(root, .File { who: files.permissions.Access.all("ada"), path: "/film", start: 2, end: 9, size: 10, modified: 5 })
             assert ended == .Broken
         }?
     }
@@ -80,7 +80,7 @@ test "a file that changed isn't glued to what it was" {
 test "a zip has the folders, and says what it hasn't" {
     provide { Fresh } {
         with_root { root =>
-            let (bytes, ended) = sent(root, .Zip { paths: ["/shows", "/film", "/gone"] })
+            let (bytes, ended) = sent(root, .Zip { who: files.permissions.Access.all("ada"), paths: ["/shows", "/film", "/gone"] })
             assert ended == .Done
             let text = std.text.from_utf8_lossy(bytes)
             assert text.starts_with("PK")

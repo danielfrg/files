@@ -2,21 +2,21 @@ namespace files.services
 
 /// What was deleted.
 pub shareable service Trash {
-    fn put(paths: [str], username: str) -> Vec<files.trash.Moved>
-    fn list(offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error }
-    fn restore(ids: [str]) -> Vec<files.trash.Moved>
+    fn put(who: files.permissions.Access, paths: [str]) -> Vec<files.trash.Moved>
+    fn list(who: files.permissions.Access, offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error }
+    fn restore(who: files.permissions.Access, ids: [str]) -> Vec<files.trash.Moved>
 }
 
 /// The trash of the folder `root`.
 pub layer Trash.In(root: str): Trash
     needs { files.database.Database, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    fn put(paths: [str], username: str) -> Vec<files.trash.Moved> {
-        provide { files.database.Shared } { files.trash.put(root, paths, username) }
+    fn put(who: files.permissions.Access, paths: [str]) -> Vec<files.trash.Moved> {
+        provide { files.database.Shared } { files.trash.put_as(root, who, paths) }
     }
-    fn list(offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
-        provide { files.database.Shared } { files.trash.list(offset, limit)? }
+    fn list(who: files.permissions.Access, offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
+        provide { files.database.Shared } { files.trash.list_as(root, who, offset, limit)? }
     }
-    fn restore(ids: [str]) -> Vec<files.trash.Moved> {
-        provide { files.database.Shared } { files.trash.restore(root, ids) }
+    fn restore(who: files.permissions.Access, ids: [str]) -> Vec<files.trash.Moved> {
+        provide { files.database.Shared } { files.trash.restore_as(root, who, ids) }
     }
 }

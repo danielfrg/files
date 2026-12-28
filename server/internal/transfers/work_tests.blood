@@ -1,11 +1,11 @@
 namespace files.transfers
 
 test "workers do what waits, and what comes later" {
-    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, Queue.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, Queue.Live, EveryRight } {
         with_root { root =>
             // From before the server stopped.
-            let _ = create(root, .Copy, ["/film.mkv"], "/to", .Ask, "ada")?
-            provide { Queue.Live } {
+            let _ = create(root, .Copy, ["/film.mkv"], "/to", .Ask, files.permissions.Access.all("ada"))?
+            provide { Queue.Live, EveryRight } {
                 resume()?
                 let ended = scope {
                     let database = fork { files.database.serve() }
@@ -27,17 +27,17 @@ test "workers do what waits, and what comes later" {
 }
 
 fn work_shared(root: str) needs { files.database.Database, Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    provide { files.database.Shared } { work(root) }
+    provide { files.database.Shared, EveryRight } { work(root) }
 }
 
 /// Starts two more, and returns how all of them ended.
 fn start_and_wait(root: str) -> str needs { files.database.Database, Queue, std.sys.Fs, std.sys.Clock } {
     provide { files.database.Shared } {
-        for path in ["/shows", "/link"] { let _: Option<Transfer> = try create(root, .Copy, [path.clone()], "/to", .Ask, "ada") }
+        for path in ["/shows", "/link"] { let _: Option<Transfer> = try create(root, .Copy, [path.clone()], "/to", .Ask, files.permissions.Access.all("ada")) }
         let ended = ""
         for _ in 0..500 {
             let words: Vec<str> = []
-            for t in list() ?? [] { words.push(t.status.clone()) }
+            for t in list(files.permissions.Access.all("ada")) ?? [] { words.push(t.status.clone()) }
             ended = std.text.join(words, " ")
             if ended == "done done done" { break }
             std.sys.Clock.sleep(std.time.millis(10))

@@ -1,0 +1,56 @@
+namespace files.transfers
+
+/// Somebody who had a token when it was asked for. `now` is what they still have.
+layer RightsOf(now: Option<files.permissions.Access>): Rights {
+    fn of(_username: str, _token_id: i64) -> Option<files.permissions.Access> fails { files.accounts.Error } { now.clone() }
+}
+
+fn agent(id: i64, folders: [(str, bool)]) -> files.permissions.Access {
+    let limit: Vec<files.permissions.Grant> = []
+    for (path, write) in folders { limit.push(files.permissions.Grant { path: path.clone(), write }) }
+    files.permissions.Access { user_id: 1, username: "ada", role: "admin", token_id: id, token: "agent $id", limits: [[files.permissions.Grant { path: "/", write: true }], limit] }
+}
+
+test "a transfer that waited does nothing that isn't allowed any more" {
+    provide { Fresh } {
+        with_root { root =>
+            let before = agent(5, [("/", true)])
+            let later: Vec<Option<files.permissions.Access>> = [
+                .None, .Some(agent(5, [("/film.mkv", true)])), .Some(agent(5, [("/shows", true), ("/to", true)])),
+                .Some(agent(5, [("/", true), ("/to", false)])), .Some(agent(5, [("/", true), ("/film.mkv", false)])),
+            ]
+            for now in later {
+                let made = create(root, .Move, ["/film.mkv"], "/to", .Ask, before)?
+                provide { RightsOf(now) } { assert run(root, made.id) is .Ok(_) }
+                assert show(made.id)?.status == "failed"
+                assert tree(root)? == BEFORE
+            }
+            let again = create(root, .Copy, ["/film.mkv"], "/to", .Ask, before)?
+            provide { RightsOf(.Some(agent(5, [("/", false), ("/to", true)]))) } { assert run(root, again.id) is .Ok(_) }
+            assert show(again.id)?.status == "done"
+        }?
+    }
+}
+
+test "everyone sees and forgets their own transfers, and an admin all" {
+    provide { Fresh } {
+        with_root { root =>
+            let ada = files.permissions.Access.all("ada")
+            let max = files.permissions.Access { user_id: 2, username: "max", role: "member", token_id: 0, token: "", limits: [[files.permissions.Grant { path: "/", write: true }]] }
+            for who in [ada.clone(), max.clone(), agent(5, [("/", true)]), agent(6, [("/", true)])] {
+                let made = create(root, .Copy, ["/film.mkv"], "/to", .KeepBoth, who)?
+                assert run(root, made.id) is .Ok(_)
+            }
+            assert (list(ada)?.len(), list(max)?.len(), list(agent(5, []))?.len(), list(agent(7, []))?.len()) == (4, 1, 1, 0)
+            assert list(agent(6, []))?[0].token == "agent 6"
+            clear(agent(5, []))
+            assert (list(ada)?.len(), list(max)?.len()) == (3, 1)
+            clear(max)
+            assert list(ada)?.len() == 2
+            clear(ada)
+            assert list(ada)?.is_empty()
+            assert (try empty_trash(std.i64.MAX, max)) is .Err(.NotYours)
+            assert (try empty_trash(std.i64.MAX, agent(5, [("/", true)]))) is .Err(.NotYours)
+        }?
+    }
+}

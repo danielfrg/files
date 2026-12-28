@@ -20,30 +20,30 @@ struct Written { size: u64 }
 struct Finished { path: str }
 
 pub fn create(req: http.Request, input: NewUpload) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
-    let me = files.handlers.permitted(req, .Write, input.folder) catch { e => return e.answer }
+    let who = files.handlers.who(req) catch { e => return e.answer }
     let choice = choice_of(input.choice ?? "fail") catch { e => return e.answer }
     let new = files.uploads.New { folder: input.folder.clone(), name: input.name.clone(), size: input.size, modified: input.modified ?? 0, choice }
-    let id = files.services.Uploads.create(new, me.username) catch { e => return files.handlers.of_path(e) }
+    let id = files.services.Uploads.create(who, new) catch { e => return files.handlers.of_path(e) }
     http.Response.json(201, Created { id })
 }
 
 pub fn write(req: http.Request, id: str, offset: u64, bytes: [u8]) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
-    let me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
-    let size = files.services.Uploads.write(id, me.username, offset, bytes) catch { e => return files.handlers.of_path(e) }
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    let size = files.services.Uploads.write(who, id, offset, bytes) catch { e => return files.handlers.of_path(e) }
     http.Response.json(200, Written { size })
 }
 
 pub fn finish(req: http.Request, id: str, input: Last) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
-    let me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    let who = files.handlers.who(req) catch { e => return e.answer }
     let choice: Option<files.transfers.Choice> = .None
     if input.choice is .Some(word) { choice = .Some(choice_of(word) catch { e => return e.answer }) }
-    let path = files.services.Uploads.finish(id, me.username, choice) catch { e => return files.handlers.of_path(e) }
+    let path = files.services.Uploads.finish(who, id, choice) catch { e => return files.handlers.of_path(e) }
     http.Response.json(200, Finished { path })
 }
 
 pub fn cancel(req: http.Request, id: str) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
-    let me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
-    files.services.Uploads.cancel(id, me.username) catch { e => return files.handlers.of_path(e) }
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    files.services.Uploads.cancel(who, id) catch { e => return files.handlers.of_path(e) }
     http.Response.no_content()
 }
 

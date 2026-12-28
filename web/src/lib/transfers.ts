@@ -22,7 +22,13 @@ export function titleOf({ kind, name, count, target }: Transfer): string {
   return `${{ copy: "Copy", move: "Move", upload: "Upload" }[kind]} ${count === 1 ? name : formatCount(count)} to ${nameOf(target)}`;
 }
 
+/** How far it is, and which token started it. */
 export function detailOf(transfer: Transfer, left?: number): string {
+  const far = farOf(transfer, left);
+  return transfer.token ? `${far}, by ${transfer.token}` : far;
+}
+
+function farOf(transfer: Transfer, left?: number): string {
   const { status, planned, conflicts, failed, skipped, total_files, total_bytes, done_bytes, finished } = transfer;
   switch (status) {
     case "waiting":

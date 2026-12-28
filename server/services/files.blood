@@ -1,17 +1,36 @@
 namespace files.services
 
-/// The files people browse.
+/// The files people browse. `who` asks: these, like the other services with files, only do what they may.
 pub shareable service Files {
-    fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error }
-    fn create_folder(path: str) -> str fails { files.paths.Error }
-    fn rename(path: str, name: str) -> str fails { files.paths.Error }
+    fn list(who: files.permissions.Access, query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error }
+    fn create_folder(who: files.permissions.Access, path: str) -> str fails { files.paths.Error }
+    fn rename(who: files.permissions.Access, path: str, name: str) -> str fails { files.paths.Error }
+    fn find(who: files.permissions.Access, query: files.search.Query) -> files.search.Results fails { files.paths.Error }
+    fn describe(who: files.permissions.Access, path: str) -> files.search.Properties fails { files.paths.Error }
+    /// Where a folder that is given to a user or a token really is.
+    fn place_to_give(path: str) -> str fails { files.paths.Error }
 }
 
 /// The files in the folder `root`.
-pub layer Files.In(root: str): Files needs { std.sys.Fs } {
-    fn list(query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
-        files.folders.list(root, query)?
+pub layer Files.In(root: str): Files needs { std.sys.Fs, std.sys.Clock } {
+    fn list(who: files.permissions.Access, query: files.folders.Query) -> files.folders.Listing fails { files.paths.Error } {
+        files.folders.list(root, who, query)?
     }
-    fn create_folder(path: str) -> str fails { files.paths.Error } { files.changes.create_folder(root, path)? }
-    fn rename(path: str, name: str) -> str fails { files.paths.Error } { files.changes.rename(root, path, name)? }
+    fn create_folder(who: files.permissions.Access, path: str) -> str fails { files.paths.Error } {
+        files.access.check_change(root, who, path)?
+        files.changes.create_folder(root, path)?
+    }
+    fn rename(who: files.permissions.Access, path: str, name: str) -> str fails { files.paths.Error } {
+        files.access.check_change(root, who, path)?
+        files.paths.check_name(name)?
+        files.access.check_change(root, who, files.paths.join(files.paths.split(path)?.0, name))?
+        files.changes.rename(root, path, name)?
+    }
+    fn find(who: files.permissions.Access, query: files.search.Query) -> files.search.Results fails { files.paths.Error } {
+        files.search.find(root, who, query)?
+    }
+    fn describe(who: files.permissions.Access, path: str) -> files.search.Properties fails { files.paths.Error } {
+        files.search.describe(root, who, path)?
+    }
+    fn place_to_give(path: str) -> str fails { files.paths.Error } { files.access.place_to_give(root, path)? }
 }

@@ -1,12 +1,23 @@
 namespace files.services
 
-/// Who can log in, and who is logged in.
+/// Who can log in, who is logged in, and with which tokens.
 pub shareable service Accounts {
     /// Starts a session, and returns its token.
     fn log_in(username: str, password: str) -> str fails { files.accounts.Error }
     /// Whose session this is, if it is one.
-    fn user_of(token: str) -> Option<files.accounts.User> fails { files.accounts.Error }
-    fn log_out(token: str) fails { files.accounts.Error }
+    fn user_of(session: str) -> Option<files.permissions.Access> fails { files.accounts.Error }
+    /// Whoever has this token for agents and scripts, if it is one.
+    fn holder_of(token: str) -> Option<files.permissions.Access> fails { files.accounts.Error }
+    fn log_out(session: str) fails { files.accounts.Error }
+    fn change_password(who: files.permissions.Access, session: str, current: str, password: str) fails { files.accounts.Error }
+    fn users() -> Vec<files.accounts.User> fails { files.accounts.Error }
+    fn add_user(username: str, password: str, role: str, folders: [files.permissions.Grant]) -> i64 fails { files.accounts.Error }
+    fn change_user(id: i64, role: str, folders: [files.permissions.Grant]) fails { files.accounts.Error }
+    fn set_password(id: i64, password: str) fails { files.accounts.Error }
+    fn remove_user(id: i64) fails { files.accounts.Error }
+    fn tokens(who: files.permissions.Access) -> Vec<files.accounts.Token> fails { files.accounts.Error }
+    fn add_token(who: files.permissions.Access, new: files.accounts.NewToken) -> str fails { files.accounts.Error }
+    fn remove_token(who: files.permissions.Access, id: i64) fails { files.accounts.Error }
 }
 
 pub layer Accounts.Live: Accounts
@@ -14,11 +25,41 @@ pub layer Accounts.Live: Accounts
     fn log_in(username: str, password: str) -> str fails { files.accounts.Error } {
         provide { files.database.Shared } { files.accounts.log_in(username, password)? }
     }
-    fn user_of(token: str) -> Option<files.accounts.User> fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.user_of(token)? }
+    fn user_of(session: str) -> Option<files.permissions.Access> fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.user_of(session)? }
     }
-    fn log_out(token: str) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.log_out(token)? }
+    fn holder_of(token: str) -> Option<files.permissions.Access> fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.holder_of(token)? }
+    }
+    fn log_out(session: str) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.log_out(session)? }
+    }
+    fn change_password(who: files.permissions.Access, session: str, current: str, password: str) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.change_password(who, session, current, password)? }
+    }
+    fn users() -> Vec<files.accounts.User> fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.users()? }
+    }
+    fn add_user(username: str, password: str, role: str, folders: [files.permissions.Grant]) -> i64 fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.add_user(username, password, role, folders)? }
+    }
+    fn change_user(id: i64, role: str, folders: [files.permissions.Grant]) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.change_user(id, role, folders)? }
+    }
+    fn set_password(id: i64, password: str) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.set_password(id, password)? }
+    }
+    fn remove_user(id: i64) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.remove_user(id)? }
+    }
+    fn tokens(who: files.permissions.Access) -> Vec<files.accounts.Token> fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.tokens(who)? }
+    }
+    fn add_token(who: files.permissions.Access, new: files.accounts.NewToken) -> str fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.add_token(who, new)? }
+    }
+    fn remove_token(who: files.permissions.Access, id: i64) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.remove_token(who, id)? }
     }
 }
 

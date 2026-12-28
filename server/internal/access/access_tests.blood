@@ -1,0 +1,82 @@
+namespace files.access
+
+/// In the root: `open/film`, `open/kept/a`, `secret/b`, `open/way`, a link to `secret`, and `door`, a link to `open`.
+fn with_root(f: |str| -> () from { f } fails E) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("access")?
+    defer dir.close_quiet()
+    let root = "${dir.path()}/root"
+    std.sys.Fs.make_dir_all("$root/open/kept")?
+    std.sys.Fs.create_dir("$root/secret")?
+    std.sys.write_text("$root/open/film", "film")?
+    std.sys.write_text("$root/open/kept/a", "a")?
+    std.sys.write_text("$root/secret/b", "b")?
+    std.sys.Fs.symlink("../secret", "$root/open/way")?
+    std.sys.Fs.symlink("open", "$root/door")?
+    f(root)?
+}
+
+/// May change `/open`, but only read `/open/kept`.
+fn max() -> files.permissions.Access {
+    files.permissions.Access {
+        user_id: 2, username: "max", role: "member", token_id: 0, token: "",
+        limits: [[files.permissions.Grant { path: "/open", write: true }, files.permissions.Grant { path: "/open/kept", write: false }]],
+    }
+}
+
+fn said<T>(result: Result<T, files.paths.Error>) -> str { if result is .Err(e) { "$e".replace("Error.", "") } else { "ok" } }
+
+test "reading goes by where a path really leads" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            for (path, expected) in [
+                ("/open", "ok"), ("/open/film", "ok"), ("/door/film", "ok"), ("/open/kept/a", "ok"), ("/", "NotFound"), ("/secret", "NotFound"),
+                ("/secret/b", "NotFound"), ("/open/way", "NotFound"), ("/open/way/b", "NotFound"), ("/door/way/b", "NotFound"),
+                ("/open/none", "NotFound"), ("/none", "NotFound"), ("/open/../secret", "Bad"),
+            ] { assert "$path ${said(try check_read(root, max(), path))}" == "$path $expected" }
+            assert said(try check_read(root, files.permissions.Access.all("ada"), "/secret/b")) == "ok"
+        }?
+    }
+}
+
+test "changing needs the folder it is in, and all that is in it" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            for (path, expected) in [
+                ("/open/film", "ok"), ("/open/new", "ok"), ("/door/film", "ok"), ("/open/way", "ok"), ("/open/way/b", "NotFound"),
+                ("/open/kept", "NotYours"), ("/open/kept/a", "NotYours"), ("/open", "NotYours"), ("/new", "NotYours"), ("/secret", "NotYours"),
+                ("/secret/b", "NotFound"), ("/secret/none/b", "NotFound"), ("/", "Bad"),
+            ] { assert "$path ${said(try check_change(root, max(), path))}" == "$path $expected" }
+        }?
+    }
+}
+
+test "copying needs to read there and to write here, and moving to write at both" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            std.sys.Fs.make_dir_all("$root/open/to")?
+            for (is_move, source, target, expected) in [
+                (false, "/open/kept/a", "/open/to", "ok"), (true, "/open/kept/a", "/open/to", "NotYours"), (true, "/open/film", "/open/to", "ok"),
+                (false, "/secret/b", "/open/to", "NotFound"), (false, "/open/way/b", "/open/to", "NotFound"), (false, "/open/way", "/open/to", "ok"),
+                (false, "/open/film", "/open/kept", "NotYours"), (false, "/open/film", "/secret", "NotFound"), (false, "/open/film", "/", "NotYours"),
+                (false, "/open/film", "/open/way", "NotFound"), (false, "/open/to", "/door", "ok"),
+            ] { assert "$source $target ${said(try check_transfer(root, max(), is_move, [source.clone()], target))}" == "$source $target $expected" }
+            // It would be put together with `/open/kept`.
+            std.sys.Fs.make_dir_all("$root/open/to/kept")?
+            assert said(try check_transfer(root, max(), false, ["/open/to/kept"], "/open")) == "NotYours"
+        }?
+    }
+}
+
+test "what was deleted is known and comes back by where it was" {
+    provide { std.sys.Host } {
+        with_root { root =>
+            for (path, sees, expected) in [
+                ("/open/gone/a", true, "ok"), ("/open/kept/x", true, "NotYours"), ("/secret/x", false, "NotFound"), ("/open/way/x", false, "NotFound"),
+                ("/gone", false, "NotYours"), ("/gone/a", false, "NotFound"),
+            ] {
+                assert "$path ${sees_deleted(root, max(), path)}" == "$path $sees"
+                assert "$path ${said(try check_restore(root, max(), path))}" == "$path $expected"
+            }
+        }?
+    }
+}

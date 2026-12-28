@@ -36,7 +36,12 @@ Rules:
   refuses what leads outside. No answer or error may have a real path in it.
 - Nothing replaces or removes what people have: new names go through `changes.move_entry`, and deleting is moving to
   `.files-trash`, which no path leads to. Only `trash.erase` deletes for good: from the browser, never for agents.
-- What changes files uses its folder through `paths.in_folder`, and every API handler asks `handlers.permitted` first.
+- Every service that touches files takes `who` first (`permissions.Access`), and decides with `internal/access` what they may do:
+  by where a path really leads, and never in a handler. What somebody may not read isn't there (`NotFound`).
+- A transfer asks again for the rights when it starts. Users, tokens, passwords and emptying the trash are for sessions only
+  (`handlers.person`, `handlers.admin`), never for tokens.
+- `/mcp` (`internal/mcp` is the protocol, `handlers/mcp` the tools) uses the same services as the API.
+- What changes files uses its folder through `paths.in_folder`.
 - A trap stops the whole server: never index or slice with something from outside without checking it.
 
 ## Web client structure

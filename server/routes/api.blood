@@ -117,4 +117,41 @@ pub service Api {
     @http.post(path: "/uploads/{id}/cancel", body_plan: .Worker, max_body: 4096)
     @http.request(req)
     fn cancel_upload(req: http.Request, id: str) -> http.Response
+
+    /// All users, for an admin. The three that follow answer like this one.
+    @http.get(path: "/users", body_plan: .Worker)
+    @http.request(req)
+    fn users(req: http.Request) -> http.Response
+
+    @http.post(path: "/users", body_plan: .Worker, max_body: 524288)
+    @http.request(req)
+    fn create_user(req: http.Request, input: files.handlers.api.users.NewUser) -> http.Response
+
+    /// Another role, other folders, or another password.
+    @http.post(path: "/users/{id}", body_plan: .Worker, max_body: 524288)
+    @http.request(req)
+    fn update_user(req: http.Request, id: i64, input: files.handlers.api.users.Change) -> http.Response
+
+    @http.post(path: "/users/{id}/remove", body_plan: .Worker, max_body: 4096)
+    @http.request(req)
+    fn remove_user(req: http.Request, id: i64) -> http.Response
+
+    /// One's own password.
+    @http.post(path: "/password", body_plan: .Worker, max_body: 65536)
+    @http.request(req)
+    fn change_password(req: http.Request, input: files.handlers.api.users.NewPassword) -> http.Response
+
+    /// One's own tokens, and for an admin those of all.
+    @http.get(path: "/tokens", body_plan: .Worker)
+    @http.request(req)
+    fn tokens(req: http.Request) -> http.Response
+
+    /// The answer has the token, this one time.
+    @http.post(path: "/tokens", body_plan: .Worker, max_body: 524288)
+    @http.request(req)
+    fn create_token(req: http.Request, input: files.handlers.api.tokens.NewToken) -> http.Response
+
+    @http.post(path: "/tokens/{id}/remove", body_plan: .Worker, max_body: 4096)
+    @http.request(req)
+    fn remove_token(req: http.Request, id: i64) -> http.Response
 }

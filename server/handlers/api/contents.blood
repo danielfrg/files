@@ -17,11 +17,11 @@ struct Prepared { id: str, name: str, size: i64 }
 /// The file at `path`, for looking at it.
 pub fn show(req: http.Request, path: str) -> http.Response
     needs { files.services.Contents, files.services.Accounts, files.streams.Streams } {
-    let _me = files.handlers.permitted(req, .Read, path) catch { e => return e.answer }
-    let found = files.services.Contents.look(path) catch { e => return files.handlers.of_path(e) }
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    let found = files.services.Contents.look(who, path) catch { e => return files.handlers.of_path(e) }
     if found.kind != "file" { return files.handlers.of_path(.NotFile) }
     let kind = safe_type(found.name)
-    let response = answer(req, path, found, PART)
+    let response = answer(req, who, path, found, PART)
         .with_content_type(kind ?? "application/octet-stream")
         .with_header("Content-Disposition", disposition(if kind is .Some(_) { "inline" } else { "attachment" }, found.name))
         .with_header("X-Frame-Options", "SAMEORIGIN")
@@ -35,13 +35,12 @@ pub fn prepare(req: http.Request, input: Wanted) -> http.Response
     needs { files.services.Contents, files.services.Accounts, files.downloads.Tickets } {
     if input.paths.is_empty() { return files.handlers.of_path(.Bad) }
     if input.paths.len() > MAX_PATHS { return files.handlers.problem(422, "too_many", "At most $MAX_PATHS at once") }
-    let me = files.handlers.permitted(req, .Read, input.paths[0]) catch { e => return e.answer }
+    let who = files.handlers.who(req) catch { e => return e.answer }
     let names: Set<str> = Set.new<str>()
     let size = -1i64
     let name = ""
     for path in input.paths {
-        if !files.permissions.may(me.role, .Read, path) { return files.handlers.not_yours() }
-        let found = files.services.Contents.look(path) catch { e => return files.handlers.of_path(e) }
+        let found = files.services.Contents.look(who, path) catch { e => return files.handlers.of_path(e) }
         // Two with one name don't fit in a zip.
         if !names.insert(found.name.clone()) { return files.handlers.of_path(.Exists) }
         size = if found.kind == "file" { found.size.to_i64() } else { -1 }
@@ -51,31 +50,30 @@ pub fn prepare(req: http.Request, input: Wanted) -> http.Response
         size = -1
         name = "files.zip"
     }
-    let id = files.downloads.Tickets.add(me.username, input.paths) catch { e => return files.handlers.of_path(e) }
+    let id = files.downloads.Tickets.add(who.username, input.paths) catch { e => return files.handlers.of_path(e) }
     http.Response.json(201, Prepared { id, name, size })
 }
 
 pub fn download(req: http.Request, id: str) -> http.Response
     needs { files.services.Contents, files.services.Accounts, files.downloads.Tickets, files.streams.Streams } {
-    let me = files.handlers.permitted(req, .Read, "/") catch { e => return e.answer }
-    let .Some(paths) = files.downloads.Tickets.find(me.username, id) else { return files.handlers.of_path(.NotFound) }
-    for path in paths { if !files.permissions.may(me.role, .Read, path) { return files.handlers.not_yours() } }
-    let found = files.services.Contents.look(paths[0]) catch { e => return files.handlers.of_path(e) }
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    let .Some(paths) = files.downloads.Tickets.find(who.username, id) else { return files.handlers.of_path(.NotFound) }
+    let found = files.services.Contents.look(who, paths[0]) catch { e => return files.handlers.of_path(e) }
     if paths.len() == 1 && found.kind == "file" {
         // All that is left is sent: a browser goes on with a download, but doesn't ask for it in parts.
-        return answer(req, paths[0], found, std.u64.MAX)
+        return answer(req, who, paths[0], found, std.u64.MAX)
             .with_content_type("application/octet-stream")
             .with_header("Content-Disposition", disposition("attachment", found.name))
     }
     let name = if paths.len() == 1 { "${found.name}.zip" } else { "files.zip" }
-    streamed(req, 200, .Zip { paths })
+    streamed(req, 200, .Zip { who: who.clone(), paths })
         .with_content_type("application/zip")
         .with_header("Content-Disposition", disposition("attachment", name))
         .with_header("Cache-Control", "private, no-store")
 }
 
 /// The file, or the part of it that `req` asks for, but not more than `most` of that.
-fn answer(req: http.Request, path: str, found: files.contents.Found, most: u64) -> http.Response
+fn answer(req: http.Request, who: files.permissions.Access, path: str, found: files.contents.Found, most: u64) -> http.Response
     needs { files.services.Contents, files.streams.Streams } {
     let tag = "\"${std.text.show(found.size)}-${std.text.show(found.modified)}\""
     let start = 0u64
@@ -98,12 +96,12 @@ fn answer(req: http.Request, path: str, found: files.contents.Found, most: u64) 
         if req.method() == .Head {
             http.Response { status, content_type: "", headers: "", body: .SizedEmpty(end - start) }
         } else {
-            let bytes = files.services.Contents.part(path, start, end - start) catch { e => return files.handlers.of_path(e) }
+            let bytes = files.services.Contents.part(who, path, start, end - start) catch { e => return files.handlers.of_path(e) }
             if bytes.len() != end - start { return files.handlers.of_path(.Changed) }
             http.Response.bytes(status, move bytes)
         }
     } else {
-        streamed(req, status, .File { path: path.clone(), start, end, size: found.size, modified: found.modified })
+        streamed(req, status, .File { who: who.clone(), path: path.clone(), start, end, size: found.size, modified: found.modified })
             .with_header("Content-Length", "${end - start}")
     }
     if status == 206 { response = response.with_header("Content-Range", "bytes $start-${end - 1}/${found.size}") }

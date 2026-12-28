@@ -29,6 +29,9 @@ pub struct Transfer {
     /// `waiting`, `running`, `stopping`, `asking`, `done`, `failed` or `cancelled`.
     status: str,
     username: str,
+    /// The token that it was started with, and its name. 0 and empty for a person in the browser.
+    token_id: i64,
+    token: str,
     /// The folder where it goes. Empty when erasing.
     target: str,
     /// The first of the things.
@@ -112,9 +115,20 @@ fn release(move waiting: std.sync.Channel<i64>) { std.sync.Channel.release(move 
 
 fn is_set(flag: std.sync.Shared<std.sync.Mutex<bool>>) -> bool { std.sync.Shared.with_mutex(flag, { mut c => c }) }
 
-/// Writes down that `paths` are to be copied or moved into the folder `target`.
-pub fn create(root: str, kind: Kind, paths: [str], target: str, choice: Choice, username: str) -> Transfer
+/// Who still may do what, when a transfer that waited starts.
+pub service Rights {
+    /// None when the user or the token is gone.
+    fn of(username: str, token_id: i64) -> Option<files.permissions.Access> fails { files.accounts.Error }
+}
+
+pub layer Rights.Live: Rights needs { sql.Db, std.sys.Clock } {
+    fn of(username: str, token_id: i64) -> Option<files.permissions.Access> fails { files.accounts.Error } { files.accounts.rights_of(username, token_id)? }
+}
+
+/// Writes down that `who` wants `paths` to be copied or moved into the folder `target`.
+pub fn create(root: str, kind: Kind, paths: [str], target: str, choice: Choice, who: files.permissions.Access) -> Transfer
     needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+    files.access.check_transfer(root, who, kind is .Move, paths, target)?
     let folder = files.paths.clean(target)?
     let place = files.paths.real(root, folder)?
     let stat = std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
@@ -128,42 +142,55 @@ pub fn create(root: str, kind: Kind, paths: [str], target: str, choice: Choice, 
     }
     if sources.is_empty() { fail .Bad }
     let (origin, name) = files.paths.split(sources[0])?
-    insert(kind, std.json.encode(sources), folder, name, sources.len().to_i64(), origin, choice, username)?
+    insert(kind, std.json.encode(sources), folder, name, sources.len().to_i64(), origin, choice, who)?
 }
 
-/// Writes down that all that was deleted until `until`, in milliseconds since 1970, is to be deleted for good.
-pub fn empty_trash(until: i64, username: str) -> Transfer needs { std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+/// Writes down that all that was deleted until `until`, in milliseconds since 1970, is to be deleted for good. Only an admin in the browser
+/// may do that, and never a token.
+pub fn empty_trash(until: i64, who: files.permissions.Access) -> Transfer needs { std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+    if !who.may_erase() { fail .NotYours }
     let limit = std.num.min(until, now_ms())
     let count = sql"SELECT count(*) FROM trash WHERE deleted_at <= $limit".scalar<i64>() catch { _ => fail .Failed }
     if count == 0 { fail .NotFound }
-    insert(.Erase, "$limit", "", "", count, "", .Fail, username)?
+    insert(.Erase, "$limit", "", "", count, "", .Fail, who)?
 }
 
-fn insert(kind: Kind, sources: str, target: str, name: str, count: i64, origin: str, choice: Choice, username: str) -> Transfer
+fn insert(kind: Kind, sources: str, target: str, name: str, count: i64, origin: str, choice: Choice, who: files.permissions.Access) -> Transfer
     needs { std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
     let created = now_ms()
     remove_ended(created - KEEP_MS)
     let id = sql"""
-        INSERT INTO transfers (kind, status, username, sources, target, name, count, origin, choice, created_at)
-        VALUES (${word(kind)}, 'waiting', $username, $sources, $target, $name, $count, $origin, ${choice_word(choice)}, $created)
+        INSERT INTO transfers (kind, status, username, token_id, token, sources, target, name, count, origin, choice, created_at)
+        VALUES (${word(kind)}, 'waiting', ${who.username}, ${who.token_id}, ${who.token}, $sources, $target, $name, $count, $origin, ${choice_word(choice)}, $created)
         RETURNING id
     """.scalar<i64>() catch { _ => fail .Failed }
     Queue.add(id)
     show(id)?
 }
 
-/// What is running or waits first, and then what ended last.
-pub fn list() -> Vec<Transfer> needs { sql.Db } fails { files.paths.Error } {
+/// Whether `who` may know of it: an admin of all, others of theirs, and a token of what was started with it.
+pub fn Transfer.is_for(transfer: Transfer, who: files.permissions.Access) -> bool {
+    if who.token_id != 0 { return transfer.token_id == who.token_id }
+    who.role == "admin" || transfer.username == who.username
+}
+
+/// Those that `who` may know of. What is running or waits first, and then what ended last.
+pub fn list(who: files.permissions.Access) -> Vec<Transfer> needs { sql.Db } fails { files.paths.Error } {
     sql"""
-        SELECT id, kind, status, username, target, name, count, origin, planned, total_files, done_files, total_bytes,
+        SELECT id, kind, status, username, token_id, token, target, name, count, origin, planned, total_files, done_files, total_bytes,
             done_bytes, failed, skipped, conflicts, current, created_at AS created, finished_at AS finished
-        FROM transfers ORDER BY finished_at > 0, finished_at DESC, id LIMIT $MOST
+        FROM transfers WHERE ${mine(who)} ORDER BY finished_at > 0, finished_at DESC, id LIMIT $MOST
     """.query_as<Transfer>() catch { _ => fail .Failed }
+}
+
+fn mine(who: files.permissions.Access) -> sql.Query {
+    let sees_all = who.role == "admin"
+    if who.token_id != 0 { sql"token_id = ${who.token_id}" } else { sql"($sees_all OR username = ${who.username})" }
 }
 
 pub fn show(id: i64) -> Transfer needs { sql.Db } fails { files.paths.Error } {
     let found = sql"""
-        SELECT id, kind, status, username, target, name, count, origin, planned, total_files, done_files, total_bytes,
+        SELECT id, kind, status, username, token_id, token, target, name, count, origin, planned, total_files, done_files, total_bytes,
             done_bytes, failed, skipped, conflicts, current, created_at AS created, finished_at AS finished
         FROM transfers WHERE id = $id
     """.query_as<Transfer>() catch { _ => fail .Failed }
@@ -227,12 +254,19 @@ pub fn retry(id: i64, choice: Choice) needs { sql.Db, Queue } fails { files.path
     Queue.add(id)
 }
 
-/// Forgets those that ended.
-pub fn clear() needs { sql.Db, std.sys.Clock } { remove_ended(now_ms() + 1) }
+/// Forgets those of `who` that ended.
+pub fn clear(who: files.permissions.Access) needs { sql.Db } {
+    let _ = sql"DELETE FROM transfers WHERE finished_at > 0 AND ${mine(who)}".exec() ?? 0
+    remove_items()
+}
 
 fn remove_ended(before: i64) needs { sql.Db } {
     // Those are gone from the list already when the second one fails, and the next time takes away their items.
     let _ = sql"DELETE FROM transfers WHERE finished_at > 0 AND finished_at < $before".exec() ?? 0
+    remove_items()
+}
+
+fn remove_items() needs { sql.Db } {
     let _ = sql"DELETE FROM transfer_items WHERE transfer_id NOT IN (SELECT id FROM transfers)".exec() ?? 0
 }
 
@@ -255,8 +289,8 @@ fn choice_word(choice: Choice) -> str {
     match choice { .Ask => "ask", .Skip => "skip", .KeepBoth => "keep_both", .Replace => "replace", .Fail => "fail" }
 }
 
-const ERRORS: [files.paths.Error; 14] = [
-    .Bad, .NotFound, .Outside, .NotAllowed, .NotFolder, .Exists, .BadName, .OtherDisk, .ReadOnly, .Full, .IntoItself, .Special,
+const ERRORS: [files.paths.Error; 15] = [
+    .Bad, .NotFound, .Outside, .NotAllowed, .NotYours, .NotFolder, .Exists, .BadName, .OtherDisk, .ReadOnly, .Full, .IntoItself, .Special,
     .Changed, .Failed,
 ]
 

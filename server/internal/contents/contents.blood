@@ -11,7 +11,8 @@ pub struct Found {
 }
 
 /// The file or folder at `path`, also through a link.
-pub fn look(root: str, path: str) -> Found needs { std.sys.Fs } fails { files.paths.Error } {
+pub fn look(root: str, who: files.permissions.Access, path: str) -> Found needs { std.sys.Fs } fails { files.paths.Error } {
+    files.access.check_read(root, who, path)?
     let place = files.paths.real(root, path)?
     let stat = std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
     let name = if path == "/" { "files" } else { files.paths.split(path)?.1 }
@@ -23,8 +24,8 @@ pub fn look(root: str, path: str) -> Found needs { std.sys.Fs } fails { files.pa
 }
 
 /// At most `len` bytes of the file `path`, from `start` on.
-pub fn part(root: str, path: str, start: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { files.paths.Error } {
-    let file = open(root, path)?
+pub fn part(root: str, who: files.permissions.Access, path: str, start: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { files.paths.Error } {
+    let file = open(root, who, path)?
     defer std.sys.Fs.close_quiet(move file)
     let into = std.bytes.Bytes.with_capacity(len)
     while into.len() < len {
@@ -34,8 +35,9 @@ pub fn part(root: str, path: str, start: u64, len: u64) -> Vec<u8> needs { std.s
     std.bytes.Bytes.into_vec(move into)
 }
 
-/// Opens the file `path` to read it. It is in the root also when somebody puts a link in its place meanwhile.
-fn open(root: str, path: str) -> std.os.Fd needs { std.sys.Fs } fails { files.paths.Error } {
+/// Opens the file `path` to read it. It is one that `who` may read also when somebody puts a link in its place meanwhile.
+fn open(root: str, who: files.permissions.Access, path: str) -> std.os.Fd needs { std.sys.Fs } fails { files.paths.Error } {
+    files.access.check_read(root, who, path)?
     let place = files.paths.real(root, path)?
     let file = std.sys.Fs.open(place, .ReadNonBlockNoFollow) catch { e => fail files.paths.from_io(e) }
     let checked = try {
@@ -46,6 +48,7 @@ fn open(root: str, path: str) -> std.os.Fd needs { std.sys.Fs } fails { files.pa
         let there = std.sys.Fs.resolve(way) ?? way
         let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
         if there != way && !files.paths.is_open(top, there) { fail files.paths.Error.Outside }
+        if there != way && !who.may(.Read, files.access.from_root(top, there)) { fail files.paths.Error.NotFound }
     }
     if checked is .Err(e) {
         std.sys.Fs.close_quiet(move file)
@@ -68,8 +71,8 @@ enum Stopped { Broken, Unwanted }
 
 fn send(root: str, job: files.streams.Job) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
     match job.source {
-        .File { path, start, end, size, modified } => {
-            let file = open(root, path) catch { _ => fail .Broken }
+        .File { who, path, start, end, size, modified } => {
+            let file = open(root, who, path) catch { _ => fail .Broken }
             defer std.sys.Fs.close_quiet(move file)
             let stat = std.sys.Fs.stat_fd(file) catch { _ => fail .Broken }
             // Another file with this name would be glued to the first part of the old one.
@@ -81,7 +84,7 @@ fn send(root: str, job: files.streams.Job) needs { files.streams.Streams, std.sy
                 if !files.streams.Streams.give(job.id, move chunk) { fail .Unwanted }
             }
         }
-        .Zip { paths } => send_zip(root, job.id, paths)?
+        .Zip { who, paths } => send_zip(root, who, job.id, paths)?
     }
 }
 
@@ -98,24 +101,24 @@ fn read(file: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fail
 /// A zip on its way.
 struct Sending { id: u64, zip: Zip, out: std.bytes.Bytes, missing: Vec<str> }
 
-fn send_zip(root: str, id: u64, paths: [str]) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
+fn send_zip(root: str, who: files.permissions.Access, id: u64, paths: [str]) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
     let sending = Sending { id, zip: Zip.new(), out: std.bytes.Bytes.new(), missing: [] }
     for path in paths {
-        let found = look(root, path) catch { e => {
+        let found = look(root, who, path) catch { e => {
             sending.missing.push("$path: ${why(e)}")
             continue
         } }
-        if found.kind == "folder" { add_folder(mut sending, root, path, found.name, found.modified)? } else { add_file(mut sending, root, path, found.name)? }
+        if found.kind == "folder" { add_folder(mut sending, root, who, path, found.name, found.modified)? } else { add_file(mut sending, root, who, path, found.name)? }
     }
     if !sending.missing.is_empty() { add_missing(mut sending)? }
     finish_zip(sending.zip, mut sending.out)
     flush(mut sending)?
 }
 
-fn add_folder(mut sending: Sending, root: str, path: str, name: str, modified: i64)
+fn add_folder(mut sending: Sending, root: str, who: files.permissions.Access, path: str, name: str, modified: i64)
     needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
     let query = files.folders.Query { path: path.clone(), sort: .Name, descending: false, offset: 0, limit: std.u64.MAX }
-    let listing = files.folders.list(root, query) catch { e => {
+    let listing = files.folders.list(root, who, query) catch { e => {
         sending.missing.push("$path: ${why(e)}")
         return
     } }
@@ -125,9 +128,9 @@ fn add_folder(mut sending: Sending, root: str, path: str, name: str, modified: i
         let inside = files.paths.join(path, entry.name)
         let its_name = "$name/${entry.name}"
         match entry.kind {
-            "file" => add_file(mut sending, root, inside, its_name)?,
+            "file" => add_file(mut sending, root, who, inside, its_name)?,
             // A link to a folder could lead back to this one.
-            "folder" => if is_link(root, path, entry.name) { sending.missing.push("$inside: it is a link to a folder") } else { add_folder(mut sending, root, inside, its_name, entry.modified * 1_000_000)? },
+            "folder" => if is_link(root, path, entry.name) { sending.missing.push("$inside: it is a link to a folder") } else { add_folder(mut sending, root, who, inside, its_name, entry.modified * 1_000_000)? },
             _ => sending.missing.push("$inside: it isn't a file"),
         }
     }
@@ -148,8 +151,8 @@ fn is_link(root: str, folder: str, name: str) -> bool needs { std.sys.Fs } {
 }
 
 /// One that can't be opened doesn't stop the others.
-fn add_file(mut sending: Sending, root: str, path: str, name: str) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
-    let file = open(root, path) catch { e => {
+fn add_file(mut sending: Sending, root: str, who: files.permissions.Access, path: str, name: str) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
+    let file = open(root, who, path) catch { e => {
         sending.missing.push("$path: ${why(e)}")
         return
     } }

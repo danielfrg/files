@@ -1,0 +1,21 @@
+/// For agents, with a token. What they can do is in `tools.blood`.
+namespace files.handlers.mcp
+
+const INSTRUCTIONS: str = "The files of a server. Paths start with / and are relative to its top folder. You only see the folders that your token may see. Deleting moves things to the trash, and only a person can empty it. Copying and moving go on in the background: ask get_transfer until the status is done, failed or cancelled."
+
+pub fn answer(req: http.Request, bytes: [u8]) -> http.Response
+    needs { files.services.Accounts, files.services.Status, files.services.Files, files.services.Contents, files.services.Transfers, files.services.Trash, files.services.Uploads } {
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    let headers = files.mcp.Headers { version: req.header("MCP-Protocol-Version"), method: req.header("Mcp-Method"), name: req.header("Mcp-Name") }
+    let about = files.mcp.About { name: "files", version: files.services.Status.version(), instructions: INSTRUCTIONS }
+    let answer = match files.mcp.read(bytes, headers, about) {
+        .Known { answer } => answer,
+        .ListTools { asked } => files.mcp.listed(asked, tools_for(who)),
+        .CallTool { asked, name, arguments } => match call(who, name, arguments) {
+            .Some(said) => files.mcp.called(asked, said.texts, said.is_error),
+            .None => files.mcp.no_tool(asked, name),
+        },
+    }
+    if answer.body.is_empty() { return http.Response.empty(answer.status) }
+    http.Response.text(answer.status, answer.body.clone()).with_content_type("application/json").with_header("Cache-Control", "no-store")
+}

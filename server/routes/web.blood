@@ -24,6 +24,12 @@ pub service Web {
     @http.get(path: "/healthz")
     fn health() -> str
 
+    /// For agents: a message of the Model Context Protocol.
+    @http.post(path: "/mcp", body_plan: .Worker, max_body: 4194304)
+    @http.request(req)
+    @http.raw_body(bytes)
+    fn mcp(req: http.Request, bytes: [u8]) -> http.Response
+
     /// `routes/api.blood`
     @http.mount(path: "/api")
     fn api(mut r: http.At<Api.Http.Routes>) -> http.Response

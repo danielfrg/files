@@ -42,10 +42,12 @@ struct Found {
     place: str,
 }
 
-pub fn list(root: str, query: Query) -> Listing needs { std.sys.Fs } fails { files.paths.Error } {
+/// What `who` may see in it. Of a folder above theirs that is only the way there.
+pub fn list(root: str, who: files.permissions.Access, query: Query) -> Listing needs { std.sys.Fs } fails { files.paths.Error } {
     let path = files.paths.clean(query.path)?
-    let folder = files.paths.real(root, path)?
+    let folder = files.paths.real(root, path) catch { e => fail files.access.hide(who, path, e) }
     let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+    if !files.access.sees(who, top, folder) { fail .NotFound }
     let listed = std.sys.Fs.list_lossless(folder) catch {
         std.sys.IoError { kind: .NotDir, .. } => fail .NotFolder,
         e => fail files.paths.from_io(e),
@@ -54,9 +56,11 @@ pub fn list(root: str, query: Query) -> Listing needs { std.sys.Fs } fails { fil
     let found: Vec<Found> = []
     for item in listed.entries {
         if !files.paths.is_open(top, files.paths.join(folder, item.name)) { continue }
-        found.push(look(top, folder, item))
+        if !files.access.sees(who, top, files.paths.join(folder, item.name)) { continue }
+        found.push(look(top, who, folder, item))
     }
     for bytes in listed.invalid {
+        if !who.may(.Read, files.access.from_root(top, folder)) { break }
         // There is no way to ask for this name, so it is only shown.
         let name = std.text.from_utf8_lossy(bytes)
         found.push(Found { key: std.text.lower(name), place: "", entry: Entry { name, kind: "other", size: 0, modified: 0, openable: false } })
@@ -82,13 +86,13 @@ pub fn list(root: str, query: Query) -> Listing needs { std.sys.Fs } fails { fil
     Listing { path, entries, total }
 }
 
-fn look(top: str, folder: str, item: std.sys.DirEntry) -> Found needs { std.sys.Fs } {
+fn look(top: str, who: files.permissions.Access, folder: str, item: std.sys.DirEntry) -> Found needs { std.sys.Fs } {
     let place = files.paths.join(folder, item.name)
     let kind = item.kind
     if kind is .Symlink {
-        // Looked at like what it leads to, unless that is nowhere or outside.
+        // Looked at like what it leads to, unless that is nowhere, outside, or not for `who`.
         let target = std.sys.Fs.resolve(place) ?? ""
-        if !target.is_empty() && files.paths.is_open(top, target) {
+        if !target.is_empty() && files.paths.is_open(top, target) && files.access.sees(who, top, target) {
             if (try std.sys.Fs.stat(target)) is .Ok(stat) {
                 kind = stat.kind
                 place = target

@@ -15,9 +15,9 @@ const PAUSE_NS: u64 = 4_000_000
 
 pub enum Source {
     /// A part of a file, as it was when its `size` and `modified` (in nanoseconds) were looked at.
-    File { path: str, start: u64, end: u64, size: u64, modified: i64 },
-    /// All of these in one zip.
-    Zip { paths: Vec<str> },
+    File { who: files.permissions.Access, path: str, start: u64, end: u64, size: u64, modified: i64 },
+    /// All of these in one zip. What `who` may not read isn't in it.
+    Zip { who: files.permissions.Access, paths: Vec<str> },
 }
 
 pub struct Job { id: u64, source: Source }

@@ -105,6 +105,7 @@
             onclose={() => (windows = manager.close(windows, window.id))}
           >
             <App
+              {user}
               data={window.data}
               active={window.id === active?.id}
               update={(data) => (windows = manager.change(windows, window.id, { data }))}

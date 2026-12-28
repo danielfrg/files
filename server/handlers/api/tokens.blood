@@ -1,0 +1,33 @@
+/// The tokens for agents and scripts.
+namespace files.handlers.api.tokens
+
+/// `expires` is in milliseconds since 1970, or 0 for a token that doesn't end.
+@derive(std.Json, Eq, Show)
+pub struct NewToken { name: str, folders: Vec<files.permissions.Grant>, expires: Option<i64> }
+
+@derive(std.Json)
+struct Listed { tokens: Vec<files.accounts.Token> }
+
+/// It is only shown this once.
+@derive(std.Json)
+struct Made { token: str }
+
+pub fn index(req: http.Request) -> http.Response needs { files.services.Accounts } {
+    let who = files.handlers.person(req) catch { e => return e.answer }
+    let tokens = files.services.Accounts.tokens(who) catch { e => return files.handlers.of_account(e) }
+    http.Response.json(200, Listed { tokens }).with_header("Cache-Control", "no-store")
+}
+
+pub fn create(req: http.Request, input: NewToken) -> http.Response needs { files.services.Accounts, files.services.Files } {
+    let who = files.handlers.person(req) catch { e => return e.answer }
+    let folders = files.handlers.api.users.really(input.folders) catch { e => return files.handlers.of_path(e) }
+    let new = files.accounts.NewToken { name: input.name.clone(), folders, expires: input.expires ?? 0 }
+    let token = files.services.Accounts.add_token(who, new) catch { e => return files.handlers.of_account(e) }
+    http.Response.json(201, Made { token }).with_header("Cache-Control", "no-store")
+}
+
+pub fn remove(req: http.Request, id: i64) -> http.Response needs { files.services.Accounts } {
+    let who = files.handlers.person(req) catch { e => return e.answer }
+    files.services.Accounts.remove_token(who, id) catch { e => return files.handlers.of_account(e) }
+    http.Response.no_content()
+}

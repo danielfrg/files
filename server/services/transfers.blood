@@ -1,44 +1,62 @@
 namespace files.services
 
-/// Copying, moving and emptying the trash, in the background.
+/// Copying, moving and emptying the trash, in the background. Nobody gets to know of the transfers of others, but an admin.
 pub shareable service Transfers {
-    fn start(kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice, username: str) -> files.transfers.Transfer fails { files.paths.Error }
-    fn empty_trash(until: i64, username: str) -> files.transfers.Transfer fails { files.paths.Error }
-    fn list() -> Vec<files.transfers.Transfer> fails { files.paths.Error }
-    fn show(id: i64) -> files.transfers.Transfer fails { files.paths.Error }
-    fn problems(id: i64, limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error }
-    fn answer(id: i64, item: Option<i64>, choice: files.transfers.Choice) fails { files.paths.Error }
-    fn cancel(id: i64) fails { files.paths.Error }
-    fn retry(id: i64, choice: files.transfers.Choice) fails { files.paths.Error }
-    fn clear()
+    fn start(who: files.permissions.Access, kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice) -> files.transfers.Transfer fails { files.paths.Error }
+    fn empty_trash(who: files.permissions.Access, until: i64) -> files.transfers.Transfer fails { files.paths.Error }
+    fn list(who: files.permissions.Access) -> Vec<files.transfers.Transfer> fails { files.paths.Error }
+    fn show(who: files.permissions.Access, id: i64) -> files.transfers.Transfer fails { files.paths.Error }
+    fn problems(who: files.permissions.Access, id: i64, limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error }
+    fn answer(who: files.permissions.Access, id: i64, item: Option<i64>, choice: files.transfers.Choice) fails { files.paths.Error }
+    fn cancel(who: files.permissions.Access, id: i64) fails { files.paths.Error }
+    fn retry(who: files.permissions.Access, id: i64, choice: files.transfers.Choice) fails { files.paths.Error }
+    fn clear(who: files.permissions.Access)
 }
 
 /// Those in the folder `root`. The workers do them.
 pub layer Transfers.In(root: str): Transfers
     needs { files.database.Database, files.transfers.Queue, std.sys.Fs, std.sys.Clock } {
-    fn start(kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice, username: str) -> files.transfers.Transfer fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.create(root, kind, paths, target, choice, username)? }
+    fn start(who: files.permissions.Access, kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice) -> files.transfers.Transfer fails { files.paths.Error } {
+        provide { files.database.Shared } { files.transfers.create(root, kind, paths, target, choice, who)? }
     }
-    fn empty_trash(until: i64, username: str) -> files.transfers.Transfer fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.empty_trash(until, username)? }
+    fn empty_trash(who: files.permissions.Access, until: i64) -> files.transfers.Transfer fails { files.paths.Error } {
+        provide { files.database.Shared } { files.transfers.empty_trash(until, who)? }
     }
-    fn list() -> Vec<files.transfers.Transfer> fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.list()? }
+    fn list(who: files.permissions.Access) -> Vec<files.transfers.Transfer> fails { files.paths.Error } {
+        provide { files.database.Shared } { files.transfers.list(who)? }
     }
-    fn show(id: i64) -> files.transfers.Transfer fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.show(id)? }
+    fn show(who: files.permissions.Access, id: i64) -> files.transfers.Transfer fails { files.paths.Error } {
+        provide { files.database.Shared } { known(who, id)? }
     }
-    fn problems(id: i64, limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.problems(id, limit)? }
+    fn problems(who: files.permissions.Access, id: i64, limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error } {
+        provide { files.database.Shared } {
+            let _ = known(who, id)?
+            files.transfers.problems(id, limit)?
+        }
     }
-    fn answer(id: i64, item: Option<i64>, choice: files.transfers.Choice) fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.answer(id, item, choice)? }
+    fn answer(who: files.permissions.Access, id: i64, item: Option<i64>, choice: files.transfers.Choice) fails { files.paths.Error } {
+        provide { files.database.Shared } {
+            let _ = known(who, id)?
+            files.transfers.answer(id, item, choice)?
+        }
     }
-    fn cancel(id: i64) fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.cancel(id)? }
+    fn cancel(who: files.permissions.Access, id: i64) fails { files.paths.Error } {
+        provide { files.database.Shared } {
+            let _ = known(who, id)?
+            files.transfers.cancel(id)?
+        }
     }
-    fn retry(id: i64, choice: files.transfers.Choice) fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.retry(id, choice)? }
+    fn retry(who: files.permissions.Access, id: i64, choice: files.transfers.Choice) fails { files.paths.Error } {
+        provide { files.database.Shared } {
+            let _ = known(who, id)?
+            files.transfers.retry(id, choice)?
+        }
     }
-    fn clear() { provide { files.database.Shared } { files.transfers.clear() } }
+    fn clear(who: files.permissions.Access) { provide { files.database.Shared } { files.transfers.clear(who) } }
+}
+
+fn known(who: files.permissions.Access, id: i64) -> files.transfers.Transfer needs { sql.Db } fails { files.paths.Error } {
+    let transfer = files.transfers.show(id)?
+    if !transfer.is_for(who) { fail .NotFound }
+    transfer
 }

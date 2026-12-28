@@ -7,6 +7,7 @@ const base: Transfer = {
   kind: "copy",
   status: "running",
   username: "ada",
+  token: "",
   target: "/video",
   name: "film.mkv",
   count: 1,
@@ -103,4 +104,8 @@ test("windows hear of what was copied and moved", () => {
   // One that was over before it was seen.
   expect(changesOf([], [like({ status: "done" })])).toHaveLength(1);
   expect(changesOf([moved], [moved])).toEqual([]);
+});
+
+test("a transfer of an agent says which", () => {
+  expect(detailOf(like({ status: "waiting", token: "backup" }))).toBe("Waiting, by backup");
 });

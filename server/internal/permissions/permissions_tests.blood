@@ -1,9 +1,78 @@
 namespace files.permissions
 
-test "an admin may do everything, and others nothing yet" {
-    for action in [Action.Read, Action.Write, Action.Erase] {
-        assert may("admin", action, "/shows")
-        assert !may("member", action, "/shows")
-        assert !may("", action, "/")
-    }
+fn read(path: str) -> Grant { Grant { path: path.clone(), write: false } }
+fn write(path: str) -> Grant { Grant { path: path.clone(), write: true } }
+
+/// Somebody with these folders, and a token with its own when it isn't empty.
+fn with(folders: [Grant], token: [Grant]) -> Access {
+    let limits: Vec<Vec<Grant>> = [folders.to_vec()]
+    if !token.is_empty() { limits.push(token.to_vec()) }
+    Access { user_id: 2, username: "max", role: "member", token_id: if token.is_empty() { 0 } else { 5 }, token: "", limits }
+}
+
+/// What somebody may do: `write`, `read`, `way` when only something in it can be seen, or `none`.
+fn right(who: Access, place: str) -> str {
+    if who.may(.Write, place) { "write" } else if who.may(.Read, place) { "read" } else if who.leads(place) { "way" } else { "none" }
+}
+
+test "an admin has everything" {
+    let who = Access.all("ada")
+    assert who.has_everything()
+    assert who.role == "admin"
+    for place in ["/", "/a", "/a/b"] { assert right(who, place) == "write" }
+    assert who.may_change("/a")
+    assert who.may_erase()
+    let token = who.clone()
+    token.token_id = 3
+    assert !token.may_erase()
+}
+
+test "without folders there is nothing" {
+    let who = with([], [])
+    for place in ["/", "/a"] { assert right(who, place) == "none" }
+    assert !who.has_everything()
+    assert !who.may_erase()
+}
+
+test "the closest folder counts, and the folders above only show the way" {
+    let who = with([read("/a/b"), write("/a/b/c"), write("/x"), read("/x/y")], [])
+    for (place, expected) in [
+        ("/", "way"), ("/a", "way"), ("/a/b", "read"), ("/a/b/z", "read"), ("/a/b/c", "write"), ("/a/b/c/d", "write"),
+        ("/a/bc", "none"), ("/a/z", "none"), ("/x", "write"), ("/x/y", "read"), ("/x/y/z", "read"), ("/x/yy", "write"),
+    ] { assert "$place ${right(who, place)}" == "$place $expected" }
+}
+
+test "a folder with something in it that can only be read can't be changed as a whole" {
+    let who = with([write("/x"), read("/x/y/z")], [])
+    assert !who.may_change("/x")
+    assert !who.may_change("/x/y")
+    assert !who.may_change("/x/y/z")
+    assert who.may_change("/x/a")
+}
+
+test "a token never has more than its user" {
+    let everything = with([read("/a"), write("/b")], [write("/")])
+    for (place, expected) in [("/", "way"), ("/a", "read"), ("/b", "write"), ("/c", "none")] { assert right(everything, place) == expected }
+    let other = with([write("/a")], [read("/a/b"), write("/c")])
+    for (place, expected) in [("/a", "way"), ("/a/b", "read"), ("/a/c", "none"), ("/c", "none")] { assert right(other, place) == expected }
+    // Neither has anything that the other has.
+    assert right(with([write("/a/b")], [write("/a/c")]), "/a") == "none"
+    assert !with([write("/")], [read("/")]).has_everything()
+    assert with([write("/")], [write("/")]).has_everything()
+    assert !with([write("/"), read("/a")], []).has_everything()
+}
+
+test "on a disk that doesn't tell a from A, a folder with less rights isn't opened by writing it differently" {
+    let who = with([write("/x"), read("/x/Private")], [])
+    assert right(who, "/x/PRIVATE/a") == "read"
+    assert !who.may_change("/X")
+    // On other disks this is another folder.
+    assert right(who, "/X/a") == "none"
+    assert right(with([read("/Photos")], []), "/photos") == "none"
+}
+
+test "whether somebody can change anything" {
+    assert with([read("/a"), write("/b")], []).writes()
+    assert !with([write("/b")], [read("/")]).writes()
+    assert !with([], []).writes()
 }

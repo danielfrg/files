@@ -1,0 +1,117 @@
+/// The tokens that agents and scripts log in with.
+namespace files.accounts
+
+/// So that people, and tools that look for lost secrets, know what it is.
+const PREFIX: str = "files_"
+const MAX_TOKENS: i64 = 100
+
+@derive(sql.Row)
+struct Listed { id: i64, name: str, username: str, folders: str, created: i64, expires: i64, used: i64 }
+
+@derive(std.Json, Eq, Show)
+pub struct Token {
+    id: i64,
+    name: str,
+    /// Whose it is.
+    username: str,
+    folders: Vec<files.permissions.Grant>,
+    /// Milliseconds since 1970, like the others.
+    created: i64,
+    /// 0 when it never ends.
+    expires: i64,
+    /// 0 when it wasn't used yet.
+    used: i64,
+}
+
+/// What a new token may do. It never can do more than its user.
+pub struct NewToken { name: str, folders: Vec<files.permissions.Grant>, expires: i64 }
+
+/// Makes a token, and returns it. Only its hash is saved, so nobody can see it again.
+pub fn add_token(who: files.permissions.Access, new: NewToken) -> str
+    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { Error } {
+    let name = new.name.trim().clone()
+    if name.is_empty() || name.len() > MAX_USERNAME { fail .Invalid { message: "A name has 1 to $MAX_USERNAME characters" } }
+    if new.folders.is_empty() { fail .Invalid { message: "Choose at least one folder" } }
+    let now = now_ms()
+    if new.expires != 0 && new.expires <= now { fail .Invalid { message: "The end is in the past" } }
+    let count = sql"SELECT count(*) FROM tokens WHERE user_id = ${who.user_id}".scalar<i64>() catch { e => fail storage(e) }
+    if count >= MAX_TOKENS { fail .Invalid { message: "At most $MAX_TOKENS tokens" } }
+    let token = "$PREFIX${std.text.to_hex(random_bytes(32)?)}"
+    let folders = written(new.folders)?
+    let _ = sql"""
+        INSERT INTO tokens (token_hash, user_id, name, folders, created_at, expires_at, used_at)
+        VALUES (${hash_token(token)}, ${who.user_id}, $name, $folders, $now, ${new.expires}, 0)
+    """.exec() catch { e => fail storage(e) }
+    token
+}
+
+/// An admin sees all, and others theirs. The newest first.
+pub fn tokens(who: files.permissions.Access) -> Vec<Token> needs { sql.Db } fails { Error } {
+    let sees_all = who.role == "admin"
+    let rows = sql"""
+        SELECT tokens.id, tokens.name, users.username, tokens.folders, tokens.created_at AS created, tokens.expires_at AS expires, tokens.used_at AS used
+        FROM tokens JOIN users ON users.id = tokens.user_id WHERE $sees_all OR tokens.user_id = ${who.user_id} ORDER BY tokens.id DESC
+    """.query_as<Listed>() catch { e => fail storage(e) }
+    let all: Vec<Token> = []
+    for row in rows {
+        all.push(Token {
+            id: row.id, name: row.name.clone(), username: row.username.clone(), folders: folders_in(row.folders), created: row.created,
+            expires: row.expires, used: row.used,
+        })
+    }
+    all
+}
+
+/// It stops working at once.
+pub fn remove_token(who: files.permissions.Access, id: i64) needs { sql.Db } fails { Error } {
+    let may_all = who.role == "admin"
+    let removed = sql"DELETE FROM tokens WHERE id = $id AND ($may_all OR user_id = ${who.user_id})".exec() catch { e => fail storage(e) }
+    if removed == 0 { fail .NotFound }
+}
+
+@derive(sql.Row)
+struct Held { id: i64, name: str, folders: str, expires_at: i64, used_at: i64, user_id: i64, username: str, role: str, user_folders: str }
+
+/// Whoever has `token`, and what they may do with it.
+pub fn holder_of(token: str) -> Option<files.permissions.Access> needs { sql.Db, std.sys.Clock } fails { Error } {
+    if !token.starts_with(PREFIX) { return .None }
+    let found = sql"""
+        SELECT tokens.id, tokens.name, tokens.folders, tokens.expires_at, tokens.used_at, users.id AS user_id, users.username, users.role,
+            users.folders AS user_folders
+        FROM tokens JOIN users ON users.id = tokens.user_id WHERE tokens.token_hash = ${hash_token(token)}
+    """.query_opt<Held>() catch { e => fail storage(e) }
+    let .Some(held) = found else { return .None }
+    let now = now_ms()
+    if is_over(held, now) { return .None }
+    if now - held.used_at > SEEN_MS {
+        let _ = sql"UPDATE tokens SET used_at = $now WHERE id = ${held.id}".exec() catch { e => fail storage(e) }
+    }
+    .Some(access_with(held))
+}
+
+/// What a transfer that `username` started may still do, with the token `token_id` or, when that is 0, without one. None
+/// when the user or the token is gone.
+pub fn rights_of(username: str, token_id: i64) -> Option<files.permissions.Access> needs { sql.Db, std.sys.Clock } fails { Error } {
+    if token_id == 0 {
+        let found = sql"SELECT id, username, role, folders FROM users WHERE username = $username".query_opt<UserRow>() catch { e => fail storage(e) }
+        let .Some(user) = found else { return .None }
+        return .Some(access_of(user.id, user.username, user.role, user.folders))
+    }
+    let found = sql"""
+        SELECT tokens.id, tokens.name, tokens.folders, tokens.expires_at, tokens.used_at, users.id AS user_id, users.username, users.role,
+            users.folders AS user_folders
+        FROM tokens JOIN users ON users.id = tokens.user_id WHERE tokens.id = $token_id
+    """.query_opt<Held>() catch { e => fail storage(e) }
+    let .Some(held) = found else { return .None }
+    if is_over(held, now_ms()) { .None } else { .Some(access_with(held)) }
+}
+
+fn is_over(held: Held, now: i64) -> bool { held.expires_at != 0 && held.expires_at <= now }
+
+fn access_with(held: Held) -> files.permissions.Access {
+    let access = access_of(held.user_id, held.username, held.role, held.user_folders)
+    access.token_id = held.id
+    access.token = held.name.clone()
+    access.limits.push(folders_in(held.folders))
+    access
+}

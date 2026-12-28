@@ -32,6 +32,28 @@ more than one thing, or a folder, as a zip. Files and folders from the computer 
 sends them, so it has to stay open until they are there. A proxy in front of the server mustn't end requests that take
 long, or it cuts large downloads.
 
+## Users and tokens
+
+Both are in the Settings window. An admin has all files. A member has the folders an admin gives them, each to read only
+or to read and write. A folder inside of another can have its own rule. Rules count for where a link really leads.
+
+A token is for agents and scripts. It never can do more than its user, and is limited to its own folders. It can't empty
+the trash, and can't change users, tokens or passwords. It works for the API too:
+
+```zsh
+curl --header "Authorization: Bearer $FILES_TOKEN" "https://files.example.com/api/folders?path=/"
+```
+
+## MCP
+
+Agents connect to `/mcp` with a token. In Claude Code:
+
+```zsh
+claude mcp add --transport http files https://files.example.com/mcp --header "Authorization: Bearer $FILES_TOKEN"
+```
+
+They can list, search, read and write text files, make folders, rename, copy, move, and move to the trash and back.
+
 ## Settings
 
 | Variable | |

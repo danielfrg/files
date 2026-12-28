@@ -1,0 +1,60 @@
+/// The users, for admins, and one's own password.
+namespace files.handlers.api.users
+
+/// `role` is admin or member. Only a member needs `folders`.
+@derive(std.Json, Eq, Show)
+pub struct NewUser { username: str, password: str, role: str, folders: Vec<files.permissions.Grant> = [] }
+
+/// With a `password`, their sessions and tokens end.
+@derive(std.Json, Eq, Show)
+pub struct Change { role: str, folders: Vec<files.permissions.Grant>, password: Option<str> }
+
+@derive(std.Json, Eq, Show)
+pub struct NewPassword { current: str, password: str }
+
+@derive(std.Json)
+struct Listed { users: Vec<files.accounts.User> }
+
+pub fn index(req: http.Request) -> http.Response needs { files.services.Accounts } {
+    let _admin = files.handlers.admin(req) catch { e => return e.answer }
+    let users = files.services.Accounts.users() catch { e => return files.handlers.of_account(e) }
+    http.Response.json(200, Listed { users }).with_header("Cache-Control", "no-store")
+}
+
+pub fn create(req: http.Request, input: NewUser) -> http.Response needs { files.services.Accounts, files.services.Files } {
+    let _admin = files.handlers.admin(req) catch { e => return e.answer }
+    let folders = really(input.folders) catch { e => return files.handlers.of_path(e) }
+    let _id = files.services.Accounts.add_user(input.username, input.password, input.role, folders) catch { e => return files.handlers.of_account(e) }
+    index(req)
+}
+
+pub fn update(req: http.Request, id: i64, input: Change) -> http.Response needs { files.services.Accounts, files.services.Files } {
+    let _admin = files.handlers.admin(req) catch { e => return e.answer }
+    let folders = really(input.folders) catch { e => return files.handlers.of_path(e) }
+    if input.password is .Some(password) {
+        files.services.Accounts.set_password(id, password) catch { e => return files.handlers.of_account(e) }
+    }
+    files.services.Accounts.change_user(id, input.role, folders) catch { e => return files.handlers.of_account(e) }
+    index(req)
+}
+
+pub fn remove(req: http.Request, id: i64) -> http.Response needs { files.services.Accounts } {
+    let _admin = files.handlers.admin(req) catch { e => return e.answer }
+    files.services.Accounts.remove_user(id) catch { e => return files.handlers.of_account(e) }
+    index(req)
+}
+
+/// The session that asks goes on. The others and the tokens end.
+pub fn change_password(req: http.Request, input: NewPassword) -> http.Response needs { files.services.Accounts } {
+    let who = files.handlers.person(req) catch { e => return e.answer }
+    let session = files.handlers.sessions.token_in(req) ?? ""
+    files.services.Accounts.change_password(who, session, input.current, input.password) catch { e => return files.handlers.of_account(e) }
+    http.Response.no_content()
+}
+
+/// The folders where they really are, so that a link that changes later doesn't give another one.
+pub fn really(folders: [files.permissions.Grant]) -> Vec<files.permissions.Grant> needs { files.services.Files } fails { files.paths.Error } {
+    let all: Vec<files.permissions.Grant> = []
+    for folder in folders { all.push(files.permissions.Grant { path: files.services.Files.place_to_give(folder.path)?, write: folder.write }) }
+    all
+}

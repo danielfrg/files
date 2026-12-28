@@ -1,0 +1,250 @@
+/// The tools. They use the same services as the API, which decide what a token may do.
+namespace files.handlers.mcp
+
+const MAX_TEXT: u64 = 1_048_576
+const MAX_PATHS: u64 = 10_000
+const MAX_TRASHED: u64 = 100
+const MAX_LISTED: u64 = 1000
+
+/// What a tool says.
+struct Said { texts: Vec<str>, is_error: bool }
+
+/// `properties` is the JSON Schema of its arguments. `changes` for a tool that only makes sense with something to change.
+struct Tool { name: str, about: str, properties: str, required: str, changes: bool }
+
+const PATH: str = r#""path":{"type":"string","description":"Like /photos/2024"}"#
+const PATHS: str = r#""paths":{"type":"array","items":{"type":"string"},"description":"Files and folders, like /photos/a.jpg"}"#
+const PAGE: str = r#""offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}"#
+const ON_CONFLICT: str = r#""target":{"type":"string","description":"The folder where they go"},"on_conflict":{"type":"string","enum":["fail","skip","keep_both","replace"],"default":"fail","description":"What to do with a file whose name is taken. fail does nothing at all then. With replace the old file goes to the trash"}"#
+const ID: str = r#""id":{"type":"integer"}"#
+
+/// Always in this order, so that clients can keep the list.
+fn tools() -> Vec<Tool> {
+    [
+        Tool { name: "list_folder", about: "What is in a folder, folders first. total says how many there are.", properties: "$PATH,\"sort\":{\"type\":\"string\",\"enum\":[\"name\",\"size\",\"modified\",\"kind\"],\"default\":\"name\"},\"descending\":{\"type\":\"boolean\",\"default\":false},$PAGE", required: r#""path""#, changes: false },
+        Tool { name: "get_properties", about: "The kind, size and time of a file or folder, and whether you may change it. For a folder, the size and number of everything in it.", properties: PATH.clone(), required: r#""path""#, changes: false },
+        Tool { name: "search", about: "Finds files and folders below a folder by a part of their name, in any case. When complete is false there can be more: search in a smaller folder.", properties: r#""text":{"type":"string"},"path":{"type":"string","default":"/"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100}"#, required: r#""text""#, changes: false },
+        Tool { name: "read_text_file", about: "The text of a file, or a part of it. When there is more, the answer says at which offset it goes on.", properties: "$PATH,\"offset\":{\"type\":\"integer\",\"minimum\":0,\"default\":0,\"description\":\"In bytes\"},\"limit\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":1048576,\"default\":65536,\"description\":\"In bytes\"}", required: r#""path""#, changes: false },
+        Tool { name: "write_text_file", about: "Writes a new text file, at most 1 MB. When there is one with this name it does nothing, unless replace is true: then the old one goes to the trash.", properties: "$PATH,\"text\":{\"type\":\"string\"},\"replace\":{\"type\":\"boolean\",\"default\":false}", required: r#""path","text""#, changes: true },
+        Tool { name: "create_folder", about: "Makes a folder. The one it goes in has to exist.", properties: PATH.clone(), required: r#""path""#, changes: true },
+        Tool { name: "rename", about: "Gives a file or folder another name in the same folder.", properties: "$PATH,\"name\":{\"type\":\"string\"}", required: r#""path","name""#, changes: true },
+        Tool { name: "copy", about: "Copies files and folders into a folder, in the background.", properties: "$PATHS,$ON_CONFLICT", required: r#""paths","target""#, changes: true },
+        Tool { name: "move", about: "Moves files and folders into a folder, in the background.", properties: "$PATHS,$ON_CONFLICT", required: r#""paths","target""#, changes: true },
+        Tool { name: "trash", about: "Moves files and folders to the trash, at most 100 at once.", properties: PATHS.clone(), required: r#""paths""#, changes: true },
+        Tool { name: "list_trash", about: "What is in the trash, the newest first.", properties: PAGE.clone(), required: "", changes: false },
+        Tool { name: "restore", about: "Puts things from the trash back where they were, at most 100 at once.", properties: r#""ids":{"type":"array","items":{"type":"string"},"description":"From list_trash"}"#, required: r#""ids""#, changes: true },
+        Tool { name: "list_transfers", about: "What was copied or moved with your token, first what isn't done yet.", properties: r#""limit":{"type":"integer","minimum":1,"maximum":200,"default":20}"#, required: "", changes: false },
+        Tool { name: "get_transfer", about: "How far a transfer is, and what went wrong with which files.", properties: ID.clone(), required: r#""id""#, changes: false },
+        Tool { name: "cancel_transfer", about: "Stops a transfer. What was copied or moved already stays.", properties: ID.clone(), required: r#""id""#, changes: true },
+    ]
+}
+
+/// Those that `who` can do something with, as JSON.
+fn tools_for(who: files.permissions.Access) -> str {
+    let writes = who.writes()
+    let all: Vec<str> = []
+    for tool in tools() {
+        if tool.changes && !writes { continue }
+        let destructive = tool.name == "trash" || tool.name == "move" || tool.name == "write_text_file" || tool.name == "copy"
+        all.push("{\"name\":\"${tool.name}\",\"description\":${std.json.encode(tool.about)},\"inputSchema\":{\"type\":\"object\",\"properties\":{${tool.properties}},\"required\":[${tool.required}],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":${!tool.changes},\"destructiveHint\":$destructive,\"openWorldHint\":false}}")
+    }
+    "[${std.text.join(all, ",")}]"
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct ListArgs { path: str, sort: str = "name", descending: bool = false, offset: u64 = 0, limit: u64 = 200 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct PathArgs { path: str }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct SearchArgs { text: str, path: str = "/", limit: u64 = 100 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct ReadArgs { path: str, offset: u64 = 0, limit: u64 = 65536 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct WriteArgs { path: str, text: str, replace: bool = false }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct RenameArgs { path: str, name: str }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct TransferArgs { paths: Vec<str>, target: str, on_conflict: str = "fail" }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct PathsArgs { paths: Vec<str> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct PageArgs { offset: u64 = 0, limit: u64 = 200 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct IdsArgs { ids: Vec<str> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct LimitArgs { limit: u64 = 20 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct IdArgs { id: i64 }
+
+@derive(std.Json)
+struct Now { path: str }
+
+@derive(std.Json)
+struct Transfers { transfers: Vec<files.transfers.Transfer>, total: u64 }
+
+/// What to tell the agent when it doesn't work.
+struct Wrong { text: str }
+
+/// None when there is no such tool.
+fn call(who: files.permissions.Access, name: str, arguments: std.json.Value) -> Option<Said>
+    needs { files.services.Files, files.services.Contents, files.services.Transfers, files.services.Trash, files.services.Uploads } {
+    let found = false
+    for tool in tools() { if tool.name == name { found = true } }
+    if !found { return .None }
+    let texts = run(who, name, arguments) catch { e => return .Some(Said { texts: [e.text.clone()], is_error: true }) }
+    .Some(Said { texts, is_error: false })
+}
+
+fn run(who: files.permissions.Access, name: str, given: std.json.Value) -> Vec<str>
+    needs { files.services.Files, files.services.Contents, files.services.Transfers, files.services.Trash, files.services.Uploads } fails { Wrong } {
+    match name {
+        "list_folder" => {
+            let args: ListArgs = arguments<ListArgs>(given)?
+            let sort: files.folders.Sort = match args.sort { "name" => .Name, "size" => .Size, "modified" => .Modified, "kind" => .Kind, _ => fail Wrong { text: "Sort by name, size, modified or kind" } }
+            let query = files.folders.Query { path: args.path.clone(), sort, descending: args.descending, offset: args.offset, limit: std.num.min(args.limit, MAX_LISTED) }
+            [std.json.encode(files.services.Files.list(who, query) catch { e => fail wrong(e) })]
+        }
+        "get_properties" => {
+            let args: PathArgs = arguments<PathArgs>(given)?
+            [std.json.encode(files.services.Files.describe(who, args.path) catch { e => fail wrong(e) })]
+        }
+        "search" => {
+            let args: SearchArgs = arguments<SearchArgs>(given)?
+            if args.text.trim().is_empty() { fail Wrong { text: "Say what to look for" } }
+            let query = files.search.Query { path: args.path.clone(), text: args.text.clone(), limit: std.num.min(args.limit, MAX_LISTED) }
+            [std.json.encode(files.services.Files.find(who, query) catch { e => fail wrong(e) })]
+        }
+        "read_text_file" => read_text(who, arguments<ReadArgs>(given)?)?
+        "write_text_file" => write_text(who, arguments<WriteArgs>(given)?)?
+        "create_folder" => {
+            let args: PathArgs = arguments<PathArgs>(given)?
+            [std.json.encode(Now { path: files.services.Files.create_folder(who, args.path) catch { e => fail wrong(e) } })]
+        }
+        "rename" => {
+            let args: RenameArgs = arguments<RenameArgs>(given)?
+            [std.json.encode(Now { path: files.services.Files.rename(who, args.path, args.name) catch { e => fail wrong(e) } })]
+        }
+        "copy" => start(who, .Copy, arguments<TransferArgs>(given)?)?
+        "move" => start(who, .Move, arguments<TransferArgs>(given)?)?
+        "trash" => {
+            let args: PathsArgs = arguments<PathsArgs>(given)?
+            if args.paths.len() > MAX_TRASHED { fail Wrong { text: "At most $MAX_TRASHED at once" } }
+            outcome(files.services.Trash.put(who, args.paths))?
+        }
+        "list_trash" => {
+            let args: PageArgs = arguments<PageArgs>(given)?
+            [std.json.encode(files.services.Trash.list(who, args.offset, std.num.min(args.limit, MAX_LISTED)) catch { e => fail wrong(e) })]
+        }
+        "restore" => {
+            let args: IdsArgs = arguments<IdsArgs>(given)?
+            if args.ids.len() > MAX_TRASHED { fail Wrong { text: "At most $MAX_TRASHED at once" } }
+            outcome(files.services.Trash.restore(who, args.ids))?
+        }
+        "list_transfers" => {
+            let args: LimitArgs = arguments<LimitArgs>(given)?
+            let all = files.services.Transfers.list(who) catch { e => fail wrong(e) }
+            let total = all.len()
+            all.truncate(args.limit)
+            [std.json.encode(Transfers { transfers: all, total })]
+        }
+        "get_transfer" => shown(who, arguments<IdArgs>(given)?.id)?
+        "cancel_transfer" => {
+            let args: IdArgs = arguments<IdArgs>(given)?
+            files.services.Transfers.cancel(who, args.id) catch { e => fail wrong(e) }
+            shown(who, args.id)?
+        }
+        _ => fail Wrong { text: "There is no such tool" }
+    }
+}
+
+fn arguments<T: std.Json>(given: std.json.Value) -> T fails { Wrong } {
+    std.json.decode<T>(std.json.encode(given)) catch { e => fail Wrong { text: match e.field {
+        .Some(field) => "Wrong argument: $field should be ${e.expected}",
+        .None => "Wrong arguments: expected ${e.expected}",
+    } } }
+}
+
+fn wrong(error: files.paths.Error) -> Wrong { Wrong { text: files.handlers.describe(error).2 } }
+
+fn read_text(who: files.permissions.Access, args: ReadArgs) -> Vec<str> needs { files.services.Contents } fails { Wrong } {
+    let found = files.services.Contents.look(who, args.path) catch { e => fail wrong(e) }
+    if found.kind != "file" { fail wrong(.NotFile) }
+    if args.offset > found.size { fail Wrong { text: "The file has only ${found.size} bytes" } }
+    let limit = std.num.clamp(args.limit, 4, MAX_TEXT)
+    let bytes = files.services.Contents.part(who, args.path, args.offset, limit) catch { e => fail wrong(e) }
+    // Letters can have up to 4 bytes, and a part can begin and end in the middle of one.
+    let from = 0u64
+    while args.offset > 0 && from < 3 && from < bytes.len() && is_inside_letter(bytes[from]) { from += 1 }
+    let to = bytes.len()
+    if args.offset + to < found.size {
+        let back = to
+        while back > from && to - back < 3 && is_inside_letter(bytes[back - 1]) { back -= 1 }
+        if back > from && bytes[back - 1] >= 192 {
+            let first = bytes[back - 1]
+            let length = if first >= 240 { 4u64 } else if first >= 224 { 3 } else { 2 }
+            if to - (back - 1) < length { to = back - 1 }
+        }
+    }
+    let text = std.text.from_utf8_slice(bytes[from..to]) catch { _ => fail Wrong { text: "It isn't a text file" } }
+    if text.contains("\u{0}") { fail Wrong { text: "It isn't a text file" } }
+    let next = args.offset + to
+    if next >= found.size { return [text] }
+    [text, "This is not all: it has ${found.size} bytes, and goes on at offset $next"]
+}
+
+fn is_inside_letter(byte: u8) -> bool { byte >= 128 && byte < 192 }
+
+/// Goes the way of an upload, so that nobody ever sees half of it.
+fn write_text(who: files.permissions.Access, args: WriteArgs) -> Vec<str> needs { files.services.Uploads } fails { Wrong } {
+    if args.text.len() > MAX_TEXT { fail Wrong { text: "At most $MAX_TEXT bytes" } }
+    let (folder, name) = files.paths.split(args.path) catch { e => fail wrong(e) }
+    let choice: files.transfers.Choice = if args.replace { .Replace } else { .Fail }
+    let new = files.uploads.New { folder, name, size: args.text.len().to_i64(), modified: 0, choice }
+    let id = files.services.Uploads.create(who, new) catch { e => fail wrong(e) }
+    let written = try {
+        if !args.text.is_empty() { let _ = files.services.Uploads.write(who, id, 0, std.bytes.of_str(args.text))? }
+        files.services.Uploads.finish(who, id, .None)?
+    }
+    match written {
+        .Ok(path) => [std.json.encode(Now { path })],
+        .Err(e) => {
+            files.services.Uploads.cancel(who, id) ?? ()
+            fail wrong(e)
+        }
+    }
+}
+
+fn start(who: files.permissions.Access, kind: files.transfers.Kind, args: TransferArgs) -> Vec<str> needs { files.services.Transfers } fails { Wrong } {
+    // Nobody would see a question.
+    let choice: files.transfers.Choice = match args.on_conflict {
+        "fail" => .Fail,
+        "skip" => .Skip,
+        "keep_both" => .KeepBoth,
+        "replace" => .Replace,
+        _ => fail Wrong { text: "on_conflict is fail, skip, keep_both or replace" },
+    }
+    if args.paths.len() > MAX_PATHS { fail Wrong { text: "At most $MAX_PATHS at once" } }
+    [std.json.encode(files.services.Transfers.start(who, kind, args.paths, args.target, choice) catch { e => fail wrong(e) })]
+}
+
+fn shown(who: files.permissions.Access, id: i64) -> Vec<str> needs { files.services.Transfers } fails { Wrong } {
+    [std.json.encode(files.handlers.api.transfers.look(who, id) catch { e => fail wrong(e) })]
+}
+
+/// When nothing at all went well, that is an error.
+fn outcome(moved: [files.trash.Moved]) -> Vec<str> fails { Wrong } {
+    let outcome = files.handlers.api.trash.outcome_of(moved)
+    if outcome.done.is_empty() && !outcome.failed.is_empty() { fail Wrong { text: std.json.encode(outcome) } }
+    [std.json.encode(outcome)]
+}

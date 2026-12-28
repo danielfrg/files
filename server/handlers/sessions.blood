@@ -32,11 +32,12 @@ pub fn destroy(req: http.Request) -> http.Response needs { files.services.Accoun
     with_cookie("", 0)
 }
 
+pub fn Me.of(who: files.permissions.Access) -> Me { Me { username: who.username.clone(), role: who.role.clone() } }
+
 /// Who sent `req`, if they are logged in.
-pub fn current(req: http.Request) -> Option<Me> needs { files.services.Accounts } fails { files.accounts.Error } {
+pub fn current(req: http.Request) -> Option<files.permissions.Access> needs { files.services.Accounts } fails { files.accounts.Error } {
     let .Some(token) = token_in(req) else { return .None }
-    let .Some(user) = files.services.Accounts.user_of(token)? else { return .None }
-    .Some(Me { username: user.username.clone(), role: user.role.clone() })
+    files.services.Accounts.user_of(token)?
 }
 
 /// Sends the browser to another page, also when it is Inertia that asks.
@@ -45,7 +46,8 @@ pub fn redirect(req: http.Request, path: str) -> http.Response {
     http.Response.empty(303).with_header("Location", path)
 }
 
-fn token_in(req: http.Request) -> Option<str> { http.Cookie.get(req.header("Cookie") ?? "", COOKIE) }
+/// The session's token.
+pub fn token_in(req: http.Request) -> Option<str> { http.Cookie.get(req.header("Cookie") ?? "", COOKIE) }
 
 fn with_cookie(token: str, seconds: u64) -> http.Response needs { files.services.CookieRules } {
     let options = http.CookieOptions { secure: files.services.CookieRules.secure(), max_age: .Some(seconds) }

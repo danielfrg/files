@@ -12,13 +12,13 @@ pub struct NewName { path: str, name: str }
 struct Changed { path: str }
 
 pub fn create_folder(req: http.Request, input: NewFolder) -> http.Response needs { files.services.Files, files.services.Accounts } {
-    let _me = files.handlers.permitted(req, .Write, input.path) catch { e => return e.answer }
-    let path = files.services.Files.create_folder(input.path) catch { e => return files.handlers.of_path(e) }
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    let path = files.services.Files.create_folder(who, input.path) catch { e => return files.handlers.of_path(e) }
     http.Response.json(201, Changed { path })
 }
 
 pub fn rename(req: http.Request, input: NewName) -> http.Response needs { files.services.Files, files.services.Accounts } {
-    let _me = files.handlers.permitted(req, .Write, input.path) catch { e => return e.answer }
-    let path = files.services.Files.rename(input.path, input.name) catch { e => return files.handlers.of_path(e) }
+    let who = files.handlers.who(req) catch { e => return e.answer }
+    let path = files.services.Files.rename(who, input.path, input.name) catch { e => return files.handlers.of_path(e) }
     http.Response.json(200, Changed { path })
 }
