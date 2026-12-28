@@ -1,0 +1,269 @@
+/// Copying, moving and emptying the trash. That can take hours, so it doesn't depend on a request: all about it is in
+/// the database, and the workers go on with it when the server starts again.
+namespace files.transfers
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Copy, Move,
+    /// Deleting for good what is in the trash.
+    Erase,
+}
+
+/// What to do with a file when there is one with its name.
+@derive(Copy, Eq, Show)
+pub enum Choice {
+    /// Wait for an answer.
+    Ask,
+    Skip, KeepBoth,
+    /// The one that was there goes to the trash.
+    Replace,
+    /// Do nothing at all.
+    Fail,
+}
+
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct Transfer {
+    id: i64,
+    /// `copy`, `move` or `erase`.
+    kind: str,
+    /// `waiting`, `running`, `stopping`, `asking`, `done`, `failed` or `cancelled`.
+    status: str,
+    username: str,
+    /// The folder where it goes. Empty when erasing.
+    target: str,
+    /// The first of the things.
+    name: str,
+    count: i64,
+    /// The folder where the first one was.
+    origin: str,
+    /// 1 when it is known how much there is to do.
+    planned: i64,
+    total_files: i64,
+    done_files: i64,
+    /// 0 when nothing has to be copied.
+    total_bytes: i64,
+    done_bytes: i64,
+    failed: i64,
+    skipped: i64,
+    /// How many files wait for an answer.
+    conflicts: i64,
+    current: str,
+    /// Milliseconds since 1970.
+    created: i64,
+    /// 0 until then.
+    finished: i64,
+}
+
+/// One step of a transfer.
+@derive(sql.Row, Eq, Show)
+pub struct Item {
+    seq: i64,
+    /// `folder`, `file` and `link` are made or moved. `tree` is a whole folder that only gets another place, `leave`
+    /// a folder that was emptied by moving, and `erase` something in the trash.
+    kind: str,
+    source: str,
+    target: str,
+    size: i64,
+    modified: i64,
+    /// The file that has the name already.
+    there_size: i64,
+    there_modified: i64,
+    /// Empty when nothing had the name.
+    choice: str,
+    /// Empty when nothing went wrong.
+    error: str,
+}
+
+@derive(sql.Row)
+struct Waiting { id: i64 }
+
+/// How many are shown, and how long those that ended are kept.
+const MOST: i64 = 200
+const KEEP_MS: i64 = 30 * 24 * 3600 * 1000
+
+/// The transfers that the workers have to do.
+pub shareable service Queue {
+    fn add(id: i64)
+    /// The next one. None when the server stops.
+    fn next() -> Option<i64>
+    fn is_closing() -> bool
+    fn close()
+}
+
+pub layer Queue.Live: Queue {
+    let closing: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    let waiting: std.sync.Channel<i64> = std.sync.Channel.new<i64>(0)
+    defer release(move waiting)
+
+    fn add(id: i64) { let _ = waiting.send(id) }
+    fn next() -> Option<i64> {
+        if is_set(closing) { return .None }
+        let next: Option<i64> = try waiting.recv()
+        if is_set(closing) { .None } else { next }
+    }
+    fn is_closing() -> bool { is_set(closing) }
+    fn close() {
+        std.sync.Shared.with_mutex(closing, { mut c => { c = true } })
+        waiting.close()
+    }
+}
+
+fn release(move waiting: std.sync.Channel<i64>) { std.sync.Channel.release(move waiting) }
+
+fn is_set(flag: std.sync.Shared<std.sync.Mutex<bool>>) -> bool { std.sync.Shared.with_mutex(flag, { mut c => c }) }
+
+/// Writes down that `paths` are to be copied or moved into the folder `target`.
+pub fn create(root: str, kind: Kind, paths: [str], target: str, choice: Choice, username: str) -> Transfer
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+    let folder = files.paths.clean(target)?
+    let place = files.paths.real(root, folder)?
+    let stat = std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
+    if !(stat.kind is .Dir) { fail .NotFolder }
+    let sources: Vec<str> = []
+    for path in paths {
+        let source = files.paths.clean(path)?
+        // The root can't be copied into itself.
+        if source == "/" || files.paths.is_inside(source, folder) { fail .IntoItself }
+        sources.push(source)
+    }
+    if sources.is_empty() { fail .Bad }
+    let (origin, name) = files.paths.split(sources[0])?
+    insert(kind, std.json.encode(sources), folder, name, sources.len().to_i64(), origin, choice, username)?
+}
+
+/// Writes down that all that was deleted until `until`, in milliseconds since 1970, is to be deleted for good.
+pub fn empty_trash(until: i64, username: str) -> Transfer needs { std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+    let limit = std.num.min(until, now_ms())
+    let count = sql"SELECT count(*) FROM trash WHERE deleted_at <= $limit".scalar<i64>() catch { _ => fail .Failed }
+    if count == 0 { fail .NotFound }
+    insert(.Erase, "$limit", "", "", count, "", .Fail, username)?
+}
+
+fn insert(kind: Kind, sources: str, target: str, name: str, count: i64, origin: str, choice: Choice, username: str) -> Transfer
+    needs { std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+    let created = now_ms()
+    remove_ended(created - KEEP_MS)
+    let id = sql"""
+        INSERT INTO transfers (kind, status, username, sources, target, name, count, origin, choice, created_at)
+        VALUES (${word(kind)}, 'waiting', $username, $sources, $target, $name, $count, $origin, ${choice_word(choice)}, $created)
+        RETURNING id
+    """.scalar<i64>() catch { _ => fail .Failed }
+    Queue.add(id)
+    show(id)?
+}
+
+/// What is running or waits first, and then what ended last.
+pub fn list() -> Vec<Transfer> needs { sql.Db } fails { files.paths.Error } {
+    sql"""
+        SELECT id, kind, status, username, target, name, count, origin, planned, total_files, done_files, total_bytes,
+            done_bytes, failed, skipped, conflicts, current, created_at AS created, finished_at AS finished
+        FROM transfers ORDER BY finished_at > 0, finished_at DESC, id LIMIT $MOST
+    """.query_as<Transfer>() catch { _ => fail .Failed }
+}
+
+pub fn show(id: i64) -> Transfer needs { sql.Db } fails { files.paths.Error } {
+    let found = sql"""
+        SELECT id, kind, status, username, target, name, count, origin, planned, total_files, done_files, total_bytes,
+            done_bytes, failed, skipped, conflicts, current, created_at AS created, finished_at AS finished
+        FROM transfers WHERE id = $id
+    """.query_as<Transfer>() catch { _ => fail .Failed }
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+/// The first files that wait for an answer, or that went wrong.
+pub fn problems(id: i64, limit: i64) -> Vec<Item> needs { sql.Db } fails { files.paths.Error } {
+    sql"""
+        SELECT seq, kind, source, target, size, modified, there_size, there_modified, choice, error FROM transfer_items
+        WHERE transfer_id = $id AND round = (SELECT round FROM transfers WHERE id = $id) AND (choice = 'ask' OR error <> '')
+        ORDER BY seq LIMIT $limit
+    """.query_as<Item>() catch { _ => fail .Failed }
+}
+
+/// Answers for the file `seq`, or for all that wait for an answer. It goes on when no file waits any more.
+pub fn answer(id: i64, seq: Option<i64>, choice: Choice) needs { sql.Db, Queue } fails { files.paths.Error } {
+    if choice is .Ask || choice is .Fail { fail .Bad }
+    let only = seq ?? -1
+    let _ = sql"""
+        UPDATE transfer_items SET choice = ${choice_word(choice)}
+        WHERE transfer_id = $id AND round = (SELECT round FROM transfers WHERE id = $id) AND choice = 'ask' AND ($only = -1 OR seq = $only)
+            AND EXISTS (SELECT 1 FROM transfers WHERE id = $id AND status = 'asking')
+    """.exec() catch { _ => fail .Failed }
+    let left = sql"""
+        UPDATE transfers SET conflicts = (
+            SELECT count(*) FROM transfer_items WHERE transfer_id = $id AND round = transfers.round AND choice = 'ask'
+        ) WHERE id = $id AND status = 'asking' RETURNING conflicts
+    """.scalar_opt<i64>() catch { _ => fail .Failed }
+    let .Some(count) = left else { fail .NotFound }
+    if count == 0 { go_on(id, "asking")? }
+}
+
+/// Lets a worker take it, if its status still is `from`: only one of two answers at once does it.
+fn go_on(id: i64, from: str) needs { sql.Db, Queue } fails { files.paths.Error } {
+    let changed = sql"UPDATE transfers SET status = 'waiting' WHERE id = $id AND status = $from".exec() catch { _ => fail .Failed }
+    if changed > 0 { Queue.add(id) }
+}
+
+/// Stops it. What was copied or moved already stays.
+pub fn cancel(id: i64) needs { std.sys.Clock, sql.Db } fails { files.paths.Error } {
+    let changed = sql"""
+        UPDATE transfers SET status = CASE status WHEN 'running' THEN 'stopping' ELSE 'cancelled' END,
+            finished_at = CASE status WHEN 'running' THEN 0 ELSE ${now_ms()} END, conflicts = 0
+        WHERE id = $id AND status IN ('waiting', 'asking', 'running')
+    """.exec() catch { _ => fail .Failed }
+    if changed == 0 { fail .NotFound }
+}
+
+/// Tries again what went wrong. Nothing else is done twice.
+pub fn retry(id: i64, choice: Choice) needs { sql.Db, Queue } fails { files.paths.Error } {
+    // When nothing was done yet, it starts from the beginning.
+    let changed = sql"""
+        UPDATE transfers SET status = 'waiting', round = round + (position > 0), planned = 0, position = 0, starts = 0,
+            choice = ${choice_word(choice)}, total_files = 0, done_files = 0, total_bytes = 0, done_bytes = 0, failed = 0,
+            skipped = 0, conflicts = 0, finished_at = 0
+        WHERE id = $id AND status = 'failed'
+    """.exec() catch { _ => fail .Failed }
+    if changed == 0 { fail .NotFound }
+    Queue.add(id)
+}
+
+/// Forgets those that ended.
+pub fn clear() needs { sql.Db, std.sys.Clock } { remove_ended(now_ms() + 1) }
+
+fn remove_ended(before: i64) needs { sql.Db } {
+    // Those are gone from the list already when the second one fails, and the next time takes away their items.
+    let _ = sql"DELETE FROM transfers WHERE finished_at > 0 AND finished_at < $before".exec() ?? 0
+    let _ = sql"DELETE FROM transfer_items WHERE transfer_id NOT IN (SELECT id FROM transfers)".exec() ?? 0
+}
+
+/// Gives the workers what was not finished when the server stopped.
+pub fn resume() needs { sql.Db, Queue } fails { sql.Error } {
+    let _ = sql"""
+        UPDATE transfers SET status = 'waiting' WHERE status = 'asking' AND NOT EXISTS (
+            SELECT 1 FROM transfer_items WHERE transfer_id = transfers.id AND round = transfers.round AND choice = 'ask'
+        )
+    """.exec()?
+    let ids = sql"SELECT id FROM transfers WHERE status IN ('waiting', 'running', 'stopping') ORDER BY id".query_as<Waiting>()?
+    for one in ids { Queue.add(one.id) }
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn word(kind: Kind) -> str { match kind { .Copy => "copy", .Move => "move", .Erase => "erase" } }
+
+fn choice_word(choice: Choice) -> str {
+    match choice { .Ask => "ask", .Skip => "skip", .KeepBoth => "keep_both", .Replace => "replace", .Fail => "fail" }
+}
+
+const ERRORS: [files.paths.Error; 14] = [
+    .Bad, .NotFound, .Outside, .NotAllowed, .NotFolder, .Exists, .BadName, .OtherDisk, .ReadOnly, .Full, .IntoItself, .Special,
+    .Changed, .Failed,
+]
+
+fn error_word(e: files.paths.Error) -> str { "$e".replace("Error.", "") }
+
+/// What `error` of an item means.
+pub fn error_of(word: str) -> files.paths.Error {
+    for e in ERRORS { if error_word(e) == word { return e } }
+    .Failed
+}

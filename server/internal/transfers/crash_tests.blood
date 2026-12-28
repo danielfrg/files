@@ -1,0 +1,183 @@
+/// The server can die, or be stopped, in the middle of anything. These tests stop it at the first change to the disk or
+/// the database, at the second, and so on, and then let it go on.
+namespace files.transfers
+
+/// Counts what is done, and says when it is over.
+shareable service Fuse {
+    /// Whether this still happens.
+    fn burn() -> bool
+    fn is_out() -> bool
+}
+
+layer Fuse.Of(length: u64): Fuse {
+    let burnt: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn burn() -> bool { std.sync.Shared.with_mutex(burnt, { mut n => { n += 1; n } }) <= length }
+    fn is_out() -> bool { std.sync.Shared.with_mutex(burnt, { mut n => n }) > length }
+}
+
+fn dead(path: str) -> std.sys.IoError { std.sys.IoError { kind: .TimedOut, path: path.clone() } }
+
+layer MortalFs: std.sys.Fs needs { std.sys.Fs, Fuse } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if !Fuse.burn() { fail dead(from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        if !Fuse.burn() { fail dead(path) }
+        std.sys.Fs.remove(path)?
+    }
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        if !Fuse.burn() { fail dead(path) }
+        std.sys.Fs.remove_tree(path)?
+    }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } {
+        if !Fuse.burn() { fail dead(path) }
+        std.sys.Fs.create_dir_mode(path, mode)?
+    }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if !Fuse.burn() { fail dead("link") }
+        std.sys.Fs.link_os(from, to)?
+    }
+    fn symlink(target: str, link: str) fails { std.sys.IoError } {
+        if !Fuse.burn() { fail dead(link) }
+        std.sys.Fs.symlink(target, link)?
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if !Fuse.burn() { fail dead("write") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+layer MortalDb: sql.Db needs { sql.Db, Fuse } {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if !Fuse.burn() { fail .Connection }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    ..
+}
+
+/// Each look at the clock is seconds later, so that it saves after every step.
+layer Hasty: std.sys.Clock needs { std.sys.Clock } {
+    let now_ns: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn now() -> u64 { std.sync.Shared.with_mutex(now_ns, { mut n => { n += 2_000_000_000; n } }) }
+    ..
+}
+
+/// Runs it until it has made `length` changes. `true` when that was enough for all of it.
+fn die(root: str, id: i64, length: u64, is_hasty: bool) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } {
+    provide { Fuse.Of(length) } {
+        if is_hasty { die_hastily(root, id) } else { die_now(root, id) }
+        !Fuse.is_out()
+    }
+}
+
+fn die_hastily(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Fuse } {
+    provide { Hasty } { die_now(root, id) }
+}
+
+fn die_now(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue, Fuse } {
+    provide { MortalFs, MortalDb } { let _died = run(root, id) }
+}
+
+/// Stops it at every step it has, and lets it go on. `check` gets what is there in the end, and what is in the trash.
+fn at_every_step(kind: Kind, choice: Choice, is_hasty: bool, check: |str, str| -> () from { check } fails E)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, sql.Error, files.paths.Error, E } {
+    let length = 0u64
+    let is_over = false
+    while !is_over {
+        provide { sql.sqlite.Memory, Queue.Live } {
+            with_conflicts { root =>
+                if kind is .Erase { let _gone = files.trash.put(root, ["/film.mkv", "/shows"], "ada") }
+                let id = if kind is .Erase { empty_trash(std.i64.MAX, "ada")?.id } else {
+                    create(root, kind, ["/film.mkv", "/shows", "/link"], "/to", choice, "ada")?.id
+                }
+                is_over = die(root, id, length, is_hasty)
+                // What it couldn't do because it was dying isn't what this is about.
+                if show(id)?.status == "failed" { retry(id, choice)? }
+                assert run(root, id) is .Ok(_)
+                if show(id)?.status == "failed" {
+                    retry(id, choice)?
+                    assert run(root, id) is .Ok(_)
+                }
+                let after = "$length steps: ${show(id)?.status} ${wrong(id)?} | ${tree(root)?}"
+                assert !after.contains(files.paths.PART)
+                assert after.contains(": done ")
+                check(after, in_trash(root)?)?
+            }?
+        }
+        length += 1
+    }
+    assert length > 10
+}
+
+const MERGED: str = "to/ to/film.mkv=film to/link>film.mkv to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+
+/// `[old] [old b]`, from the list and from the disk.
+fn in_trash(root: str) -> str needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
+    let found: Vec<str> = []
+    for item in files.trash.list(0, 100)?.items {
+        let place = "$root/${files.paths.TRASH}/${item.id}/${item.name}"
+        found.push("[${std.sys.Fs.read_text(place) ?? "?"}]")
+    }
+    std.text.join(found, " ")
+}
+
+test "a copy that was stopped anywhere ends as if it wasn't" {
+    provide { std.sys.Host } {
+        for is_hasty in [true, false] {
+            at_every_step(.Copy, .Replace, is_hasty) { after, gone =>
+                if !after.ends_with("| $BEFORE ${MERGED[4..MERGED.len()]}") { assert after == MERGED }
+                if !gone.contains("[old]") || !gone.contains("[old b]") { assert after == gone }
+            }?
+        }
+    }
+}
+
+test "a move that was stopped anywhere ends as if it wasn't" {
+    provide { std.sys.Host } {
+        for is_hasty in [true, false] {
+            at_every_step(.Move, .Replace, is_hasty) { after, gone =>
+                if !after.ends_with("| $MERGED") { assert after == MERGED }
+                if !gone.contains("[old]") || !gone.contains("[old b]") { assert after == gone }
+            }?
+        }
+    }
+}
+
+test "keeping both never loses one, wherever it was stopped" {
+    provide { std.sys.Host } {
+        at_every_step(.Move, .KeepBoth, true) { after, gone =>
+            assert after.contains("to/film.mkv=old ")
+            assert after.contains("to/shows/b=old b ")
+            assert after.contains("to/film (2).mkv=film ")
+            assert after.contains("to/shows/b (2)=b")
+        }?
+    }
+}
+
+test "a move to another disk that was stopped anywhere loses nothing" {
+    provide { std.sys.Host } {
+        provide { TwoDisks } {
+            at_every_step(.Move, .KeepBoth, true) { after, _gone =>
+                assert after.contains("| to/ ")
+                assert after.contains("to/film.mkv=old ")
+                assert after.contains("to/shows/b=old b ")
+                assert after.contains("to/film (2).mkv=film ")
+                assert after.contains("to/shows/b (2)=b")
+                assert after.contains("to/shows/one/a=a")
+                assert after.contains("to/link>film.mkv")
+            }?
+        }
+    }
+}
+
+test "emptying the trash goes on where it was stopped" {
+    provide { std.sys.Host } {
+        at_every_step(.Erase, .Fail, true) { after, gone =>
+            assert gone == ""
+            assert after.ends_with("| link>film.mkv to/ to/film.mkv=old to/shows/ to/shows/b=old b")
+        }?
+    }
+}

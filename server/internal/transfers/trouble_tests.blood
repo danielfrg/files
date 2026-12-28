@@ -1,0 +1,183 @@
+/// Disks that are full, files that change, and people who change their mind.
+namespace files.transfers
+
+/// The folder `to` is another disk.
+layer TwoDisks: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let stat = std.sys.Fs.stat(path)?
+        if is_in_to(path) { stat.dev += 1 }
+        stat
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if is_in_to(from) != is_in_to(to) { fail std.sys.io_of(std.os.EXDEV, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let other = is_in_to(from.to_str() ?? "")
+        if other != is_in_to(to.to_str() ?? "") { fail std.sys.io_of(std.os.EXDEV, "link") }
+        std.sys.Fs.link_os(from, to)?
+    }
+    ..
+}
+
+/// The paths can go through an open folder, so they are resolved first.
+fn is_in_to(path: str) -> bool needs { std.sys.Fs } {
+    let folder = path[0..path.rfind("/") ?? 0].clone()
+    let place = std.sys.Fs.resolve(folder) ?? path.clone()
+    "$place/".contains("/root/to/") || path.ends_with("/root/to")
+}
+
+/// Does something each time a part of a file is written, before that.
+shareable service OnWrite { fn wrote() fails { std.sys.IoError } }
+
+layer Watched: std.sys.Fs needs { std.sys.Fs, OnWrite } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        OnWrite.wrote()?
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    ..
+}
+
+/// Cancels when it is saved for the twelfth time, which is in the middle of the big file.
+layer Cancels: sql.Db needs { sql.Db } {
+    let saved: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if s.contains("SET position") && std.sync.Shared.with_mutex(saved, { mut n => { n += 1; n } }) == 12 {
+            let _ = sql.Db.run(tx, .Exec, "UPDATE transfers SET status = 'stopping'", [], 0)?
+        }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    ..
+}
+layer Closes: OnWrite needs { Queue } { fn wrote() fails { std.sys.IoError } { Queue.close() } }
+layer IsFull: OnWrite { fn wrote() fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, "") } }
+layer Saves(path: str): OnWrite needs { std.sys.Fs } {
+    fn wrote() fails { std.sys.IoError } { std.sys.write_text(path, "a new version") ?? () }
+}
+
+layer Appends(path: str): OnWrite needs { std.sys.Fs } {
+    fn wrote() fails { std.sys.IoError } {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(" and more"))?
+    }
+}
+
+fn write_big(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$root/big", "0123456789".repeat(300_000))?
+}
+
+test "moving to another disk copies, and then takes away" {
+    provide { Fresh } {
+        provide { TwoDisks } {
+            with_root { root =>
+                let done = does(root, .Move, ["/film.mkv", "/shows", "/link"], "/to", .Ask)?
+                assert (done.status, done.done_files, done.done_bytes) == ("done", 4, 6)
+                assert tree(root)? == "to/ to/film.mkv=film to/link>film.mkv to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+            }?
+        }
+    }
+}
+
+test "what is copied can be cancelled, and leaves no half files" {
+    provide { Fresh } {
+        with_root { root =>
+            write_big(root)?
+            let id = create(root, .Copy, ["/film.mkv", "/big", "/shows"], "/to", .Ask, "ada")?.id
+            provide { Cancels, Hasty } { assert run(root, id) is .Ok(_) }
+            let after = show(id)?
+            assert after.status == "cancelled"
+            assert after.finished > 0
+            // The one that was finished stays.
+            assert after.done_files == 1
+            assert std.sys.Fs.list("$root/to")?.len() == 1
+            assert sql"SELECT count(*) FROM transfer_items".scalar<i64>()? == 0
+        }?
+    }
+}
+
+test "when the server stops, it goes on later" {
+    provide { Fresh } {
+        with_root { root =>
+            write_big(root)?
+            let id = create(root, .Copy, ["/film.mkv", "/big"], "/to", .Ask, "ada")?.id
+            provide { Closes } { provide { Watched } { assert run(root, id) is .Err(.Closing) } }
+            assert show(id)?.status == "running"
+            // Another start has another queue.
+            provide { Queue.Live } {
+                resume()?
+                assert Queue.next() == .Some(id)
+                assert run(root, id) is .Ok(_)
+            }
+            assert show(id)?.status == "done"
+            assert std.sys.Fs.stat("$root/to/big")?.len == 3_000_000
+            assert std.sys.Fs.list("$root/to")?.len() == 2
+        }?
+    }
+}
+
+test "a full disk says so, and the original stays" {
+    provide { Fresh } {
+        provide { TwoDisks } {
+            with_root { root =>
+                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, "ada")?.id
+                provide { IsFull } { provide { Watched } { assert run(root, id) is .Ok(_) } }
+                assert show(id)?.status == "failed"
+                assert wrong(id)? == "/film.mkv:Full"
+                assert tree(root)? == BEFORE
+                retry(id, .Ask)?
+                assert run(root, id) is .Ok(_)
+                assert show(id)?.status == "done"
+            }?
+        }
+    }
+}
+
+test "a file that changes while it is copied stays" {
+    provide { Fresh } {
+        provide { TwoDisks } {
+            with_root { root =>
+                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, "ada")?.id
+                provide { Appends("$root/film.mkv") } { provide { Watched } { assert run(root, id) is .Ok(_) } }
+                assert wrong(id)? == "/film.mkv:Changed"
+                assert std.sys.Fs.read_text("$root/film.mkv")? == "film and more"
+                assert std.sys.Fs.list("$root/to")?.is_empty()
+            }?
+            // Many apps save a new file in the place of the old one. Then the copy is a whole one, of the old file.
+            with_root { root =>
+                let id = create(root, .Move, ["/film.mkv"], "/to", .Ask, "ada")?.id
+                provide { Saves("$root/film.mkv") } { provide { Watched } { assert run(root, id) is .Ok(_) } }
+                assert wrong(id)? == "/film.mkv:Changed"
+                assert std.sys.Fs.read_text("$root/film.mkv")? == "a new version"
+                assert std.sys.Fs.read_text("$root/to/film.mkv")? == "film"
+            }?
+        }
+    }
+}
+
+test "one that keeps breaking the server is left alone" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = create(root, .Copy, ["/film.mkv"], "/to", .Ask, "ada")?.id
+            let _ = sql"UPDATE transfers SET status = 'running', starts = 5 WHERE id = $id".exec()?
+            assert run(root, id) is .Ok(_)
+            assert show(id)?.status == "failed"
+            retry(id, .Ask)?
+            assert run(root, id) is .Ok(_)
+            assert show(id)?.status == "done"
+        }?
+    }
+}
+
+test "half files aren't listed, copied or found" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.write_text("$root/shows/${files.paths.PART}7", "half")?
+            assert (try files.paths.real(root, "/shows/${files.paths.PART}7")) is .Err(.Outside)
+            let query = files.folders.Query { path: "/shows", sort: .Name, descending: false, offset: 0, limit: 10 }
+            assert files.folders.list(root, query)?.total == 2
+            assert does(root, .Copy, ["/shows"], "/to", .Ask)?.status == "done"
+            assert std.sys.Fs.list("$root/to/shows")?.len() == 2
+        }?
+    }
+}

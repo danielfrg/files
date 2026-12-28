@@ -53,7 +53,7 @@ pub fn list(root: str, query: Query) -> Listing needs { std.sys.Fs } fails { fil
 
     let found: Vec<Found> = []
     for item in listed.entries {
-        if folder == top && item.name == files.paths.TRASH { continue }
+        if !files.paths.is_open(top, files.paths.join(folder, item.name)) { continue }
         found.push(look(top, folder, item))
     }
     for bytes in listed.invalid {

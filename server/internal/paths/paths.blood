@@ -6,7 +6,11 @@ namespace files.paths
 
 /// The folder in the root with what was deleted. It isn't listed, and no path leads to it.
 pub const TRASH: str = ".files-trash"
+/// How the name of a file starts that is still being written.
+pub const PART: str = ".files-part-"
 const MAX_NAME: u64 = 255
+/// "Disk quota exceeded" on Linux.
+const EDQUOT: i32 = 122
 
 /// Why something can't be done with a path. Never has a real path in it.
 @derive(Copy, Eq, Show)
@@ -27,6 +31,13 @@ pub enum Error {
     OtherDisk,
     /// The disk can only be read.
     ReadOnly,
+    Full,
+    /// A folder can't go into itself.
+    IntoItself,
+    /// Not a file, a folder or a link, or its name can't be read.
+    Special,
+    /// It changed while it was copied.
+    Changed,
     /// The disk or the network has a problem.
     Failed,
 }
@@ -100,9 +111,9 @@ pub fn is_trash(root: str, folder: str, name: str) -> bool needs { std.sys.Fs } 
     !is_open(top, join(place, name))
 }
 
-/// Whether people can get to `place`: it is in the root, and not in the trash.
+/// Whether people can get to `place`: it is in the root, and neither in the trash nor half written.
 pub fn is_open(top: str, place: str) -> bool {
-    if !is_inside(top, place) { return false }
+    if !is_inside(top, place) || std.text.lower(place).contains("/$PART") { return false }
     // In any case, for disks that don't tell them apart.
     !is_inside(std.text.lower(join(top, TRASH)), std.text.lower(place))
 }
@@ -117,7 +128,7 @@ pub fn from_io(error: std.sys.IoError) -> Error {
         .NotFound | .NotDir => .NotFound,
         .Denied | .NotPermitted => .NotAllowed,
         .Exists | .NotEmpty => .Exists,
-        .Other { code } => if code == std.os.EXDEV { .OtherDisk } else if code == std.os.EROFS { .ReadOnly } else { .Failed },
+        .Other { code } => if code == std.os.EXDEV { .OtherDisk } else if code == std.os.EROFS { .ReadOnly } else if code == std.os.ENOSPC || code == EDQUOT { .Full } else { .Failed },
         _ => .Failed,
     }
 }

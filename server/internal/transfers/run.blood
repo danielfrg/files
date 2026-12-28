@@ -1,0 +1,407 @@
+/// Doing the steps of a transfer. How far it got is saved once a second. After a crash it goes on from there, so each step
+/// first looks whether it was done already.
+namespace files.transfers
+
+const SAVE_EVERY_NS: u64 = 1_000_000_000
+const CHUNK: u64 = 1_048_576
+/// One that keeps breaking the server isn't started again.
+const MAX_STARTS: i64 = 5
+
+/// Why a worker leaves a transfer before it is done.
+@derive(Copy, Eq, Show)
+pub enum Halt {
+    /// Somebody cancelled it.
+    Stopped,
+    /// The server stops.
+    Closing,
+    /// The database can't be used.
+    Storage,
+}
+
+@derive(sql.Row)
+struct Job {
+    id: i64, kind: str, status: str, username: str, sources: str, target: str, choice: str,
+    round: i64, planned: i64, position: i64, starts: i64, done_files: i64, done_bytes: i64, failed: i64, skipped: i64,
+}
+
+struct Failure { seq: i64, error: str }
+
+struct Run {
+    root: str,
+    job: Job,
+    /// The server stopped in the middle of it.
+    is_resumed: bool,
+    saved_at: u64,
+    current: str,
+    /// Not saved yet.
+    failures: Vec<Failure>,
+}
+
+fn Run.is_move(run: Run) -> bool { run.job.kind == "move" }
+
+enum Step { Done, Skipped }
+
+/// Does the transfers that wait, until the server stops.
+pub fn work(root: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, sql.Db, Queue } {
+    while Queue.next() is .Some(id) {
+        if run(root, id) is .Err(.Storage) {
+            std.sys.Stdio.eprintln("Transfer $id: the database can't be used. Trying again")
+            std.sys.Clock.sleep(std.time.seconds(5))
+            Queue.add(id)
+        }
+    }
+}
+
+/// Goes on with the transfer `id`, until it is done, needs an answer, or has to stop.
+pub fn run(root: str, id: i64) -> Result<(), Halt> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } {
+    let result = try go(root, id)
+    if result is .Err(.Stopped) { return try end(root, id, "cancelled") }
+    result
+}
+
+fn go(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { Halt } {
+    let found = sql"""
+        SELECT id, kind, status, username, sources, target, choice, round, planned, position, starts, done_files, done_bytes, failed, skipped
+        FROM transfers WHERE id = $id AND status IN ('waiting', 'running', 'stopping')
+    """.query_opt<Job>() catch { _ => fail .Storage }
+    let .Some(job) = found else { return }
+    if job.status == "stopping" { fail .Stopped }
+    if job.starts >= MAX_STARTS { return give_up(root, job)? }
+    let is_resumed = job.status == "running"
+    let claimed = sql"""
+        UPDATE transfers SET status = 'running', starts = starts + 1 WHERE id = $id AND status IN ('waiting', 'running')
+    """.exec() catch { _ => fail .Storage }
+    if claimed == 0 { return }
+    let run = Run { root: root.clone(), job, is_resumed, saved_at: std.sys.Clock.now(), current: "", failures: [] }
+    if run.job.planned == 0 {
+        if !plan(mut run)? { return }
+        run.is_resumed = false
+    }
+    let result = try steps(mut run)
+    if result is .Err(halt) {
+        if halt is .Closing { let _ = try save(mut run) }
+        fail halt
+    }
+    save(mut run)?
+    end(root, id, if run.job.failed > 0 { "failed" } else { "done" })?
+}
+
+/// All that is left failed.
+fn give_up(root: str, job: Job) needs { std.sys.Fs, std.sys.Clock, sql.Db } fails { Halt } {
+    remove_part(root, job.id)
+    let left = sql"""
+        UPDATE transfer_items SET error = 'Failed'
+        WHERE transfer_id = ${job.id} AND round = ${job.round} AND seq >= ${job.position} AND error = '' AND kind <> 'leave'
+    """.exec() catch { _ => fail .Storage }
+    let _ = sql"UPDATE transfers SET failed = failed + ${std.num.max(left, 1)} WHERE id = ${job.id}".exec() catch { _ => fail .Storage }
+    end(root, job.id, "failed")?
+}
+
+/// Writes down that it ended, and forgets the steps. After a failure those stay that are needed for trying again.
+fn end(root: str, id: i64, status: str) needs { std.sys.Fs, std.sys.Clock, sql.Db } fails { Halt } {
+    if status != "done" { remove_part(root, id) }
+    let keeps = status == "failed"
+    let _ = sql"""
+        DELETE FROM transfer_items WHERE transfer_id = $id
+            AND (NOT $keeps OR round < (SELECT round FROM transfers WHERE id = $id)
+                OR (error = '' AND kind <> 'leave' AND seq < (SELECT position FROM transfers WHERE id = $id)))
+    """.exec() catch { _ => fail .Storage }
+    let _ = sql"""
+        UPDATE transfers SET status = $status, finished_at = ${now_ms()}, current = '', conflicts = 0 WHERE id = $id
+    """.exec() catch { _ => fail .Storage }
+}
+
+/// What a crash can have left behind: it isn't known where exactly it was.
+fn remove_part(root: str, id: i64) needs { std.sys.Fs, sql.Db } {
+    let items = sql"""
+        SELECT i.seq, i.kind, i.source, i.target, i.size, i.modified, i.there_size, i.there_modified, i.choice, i.error
+        FROM transfer_items i JOIN transfers t ON t.id = i.transfer_id AND t.round = i.round
+        WHERE t.id = $id AND i.seq >= t.position AND i.kind IN ('file', 'link') ORDER BY i.seq LIMIT 2000
+    """.query_as<Item>() ?? []
+    let last = ""
+    for item in items {
+        let split = try files.paths.split(item.target)
+        let .Ok(parts) = split else { continue }
+        let (folder, _name) = parts
+        if folder == last { continue }
+        remove_part_in(root, id, folder)
+        last = folder
+    }
+}
+
+fn remove_part_in(root: str, id: i64, folder: str) needs { std.sys.Fs } {
+    let _ = try files.paths.in_folder(root, folder) { place => { std.sys.Fs.remove("$place/${files.paths.PART}$id") ?? () } }
+}
+
+fn steps(mut run: Run) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { Halt } {
+    let id = run.job.id
+    let round = run.job.round
+    while true {
+        let items = sql"""
+            SELECT seq, kind, source, target, size, modified, there_size, there_modified, choice, error FROM transfer_items
+            WHERE transfer_id = $id AND round = $round AND seq >= ${run.job.position} ORDER BY seq LIMIT $PAGE
+        """.query_as<Item>() catch { _ => fail .Storage }
+        if items.is_empty() { return }
+        for item in items {
+            run.current = last_name(if item.kind == "erase" { item.target } else { item.source })
+            tick(mut run)?
+            if !item.error.is_empty() {
+                run.job.failed += 1
+            } else {
+                let bytes = run.job.done_bytes
+                match try_step(mut run, item)? {
+                    .Ok(.Done) => if item.kind != "folder" && item.kind != "leave" { run.job.done_files += 1 }
+                    .Ok(.Skipped) => run.job.skipped += 1
+                    .Err(e) => {
+                        run.job.done_bytes = bytes
+                        run.job.failed += 1
+                        run.failures.push(Failure { seq: item.seq, error: error_word(e) })
+                    }
+                }
+            }
+            run.job.position = item.seq + 1
+            // After a crash nobody could tell that this copy was made already.
+            if item.choice == "keep_both" { save(mut run)? }
+        }
+    }
+}
+
+/// A step that goes wrong doesn't stop the others.
+fn try_step(mut run: Run, item: Item) -> Result<Step, files.paths.Error>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { Halt } {
+    let halted: Option<Halt> = .None
+    let result = try step(mut run, item, mut halted)
+    if halted is .Some(halt) { fail halt }
+    result
+}
+
+/// When `halted` is set, the error means nothing.
+fn step(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { files.paths.Error } {
+    match item.kind {
+        "folder" => make_folder(run.root, item.target)?
+        "leave" => {
+            // It stays when something is still in it.
+            let (folder, name) = files.paths.split(item.source)?
+            files.paths.in_folder(run.root, folder) { place => { std.sys.Fs.remove("$place/$name") ?? () } }?
+        }
+        "tree" => {
+            if run.is_resumed && is_moved(run.root, item)? { return .Done }
+            let _found = look(run.root, item.source)?
+            place(run, item.source, item.target, false)?
+        }
+        "erase" => files.trash.erase(run.root, item.source)?
+        _ => return bring(mut run, item, mut halted)?
+    }
+    .Done
+}
+
+fn make_folder(root: str, path: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    let made = try files.changes.create_folder(root, path)
+    if made is .Err(e) {
+        if e == .Exists && look(root, path)?.kind is .Dir { return }
+        fail e
+    }
+}
+
+/// Whether it isn't where it was, and is where it should be.
+fn is_moved(root: str, item: Item) -> bool needs { std.sys.Fs } fails { files.paths.Error } {
+    look_if_there(root, item.source)? is .None && look_if_there(root, item.target)?.is_some()
+}
+
+/// Copies or moves a file or a link.
+fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { files.paths.Error } {
+    if item.choice == "skip" { return .Skipped }
+    if item.choice == "ask" { fail .Exists }
+    let (folder, _name) = files.paths.split(item.target)?
+    if run.is_resumed {
+        remove_part_in(run.root, run.job.id, folder)
+        if run.is_move() && is_moved(run.root, item)? { return .Done }
+    }
+    let found = look(run.root, item.source)?
+    let is_as_planned = if item.kind == "file" { found.kind is .File } else { found.kind is .Symlink }
+    if !is_as_planned { fail .Changed }
+
+    let target = item.target.clone()
+    let replaces = false
+    if look_if_there(run.root, target)? is .Some(there) {
+        if run.is_resumed && is_copy(found, there) && (item.choice.is_empty() || !run.is_move()) {
+            // It was copied, and only that wasn't saved.
+            if run.is_move() { remove_source(run.root, item.source, found)? }
+            return .Done
+        }
+        match item.choice {
+            "keep_both" => target = free_name(run.root, target, false)?
+            "replace" => {
+                if there.kind is .Dir { fail .Exists }
+                if files.changes.is_same(found, there) {
+                    // Moved, but for its old name.
+                    if run.is_resumed && run.is_move() && !is_one_place(run.root, item.source, target)? {
+                        remove_source(run.root, item.source, found)?
+                        return .Done
+                    }
+                    return .Skipped
+                }
+                replaces = true
+            }
+            _ => fail .Exists
+        }
+    }
+
+    if run.is_move() && is_on_disk_of(run.root, found, target) {
+        let moved = try place(run, item.source, target, replaces)
+        if moved is .Ok(_) { return .Done }
+        // The same disk can be there twice.
+        if moved is .Err(e) && e != .OtherDisk { fail e }
+    }
+    let part = files.paths.join(folder, "${files.paths.PART}${run.job.id}")
+    let copied = try {
+        if found.kind is .File { copy_file(mut run, item.source, part, found, mut halted)? } else { copy_link(run.root, item.source, part)? }
+        place(run, part, target, replaces)?
+    }
+    if copied is .Err(e) {
+        remove_part_in(run.root, run.job.id, folder)
+        fail e
+    }
+    if run.is_move() { remove_source(run.root, item.source, found)? }
+    .Done
+}
+
+/// Whether both paths lead to one name, through a link to its folder or on a disk that doesn't tell `a` from `A`.
+fn is_one_place(root: str, a: str, b: str) -> bool needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(a)?
+    let (other_folder, other_name) = files.paths.split(b)?
+    files.paths.real(root, folder)? == files.paths.real(root, other_folder)? && std.text.lower(name) == std.text.lower(other_name)
+}
+
+/// Whether `there` can only be the copy of `found`. Not every disk keeps parts of a second.
+fn is_copy(found: std.sys.Stat, there: std.sys.Stat) -> bool {
+    found.kind == there.kind && found.len == there.len && found.modified.ns / 1_000_000_000 == there.modified.ns / 1_000_000_000
+}
+
+/// Takes away what was copied to another disk, unless somebody changed it in the meantime.
+fn remove_source(root: str, path: str, copied: std.sys.Stat) needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(path)?
+    files.paths.in_folder(root, folder) { place =>
+        let now = std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) }
+        if now.len != copied.len || now.modified != copied.modified || now.inode != copied.inode { fail files.paths.Error.Changed }
+        std.sys.Fs.remove("$place/$name") catch { e => fail files.paths.from_io(e) }
+    }?
+}
+
+/// Moves `source` to `target`, on the same disk. What is there goes to the trash if it `replaces`, and comes back when
+/// the rest goes wrong.
+fn place(run: Run, source: str, target: str, replaces: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
+    let (from_folder, from_name) = files.paths.split(source)?
+    let (to_folder, to_name) = files.paths.split(target)?
+    let old = ""
+    if replaces {
+        let moved = files.trash.put(run.root, [target.clone()], run.job.username)
+        if moved[0].error is .Some(e) { fail e }
+        old = moved[0].id.clone()
+    }
+    // The part is written in a folder that `in_folder` checks, and isn't open for people.
+    let result = try files.paths.in_folder(run.root, from_folder) { from =>
+        files.paths.in_folder(run.root, to_folder) { to => files.changes.move_entry("$from/$from_name", "$to/$to_name")? }?
+    }
+    if result is .Err(e) {
+        if !old.is_empty() { let _ = files.trash.restore(run.root, [old]) }
+        fail e
+    }
+}
+
+fn copy_link(root: str, source: str, part: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    let (from_folder, from_name) = files.paths.split(source)?
+    let (to_folder, to_name) = files.paths.split(part)?
+    let leads_to = files.paths.in_folder(root, from_folder) { from =>
+        std.sys.Fs.read_link("$from/$from_name") catch { e => fail files.paths.from_io(e) }
+    }?
+    files.paths.in_folder(root, to_folder) { to =>
+        std.sys.Fs.remove("$to/$to_name") ?? ()
+        std.sys.Fs.symlink(leads_to, "$to/$to_name") catch { e => fail files.paths.from_io(e) }
+    }?
+}
+
+/// Writes a copy of the file `source` to `part`, with its time and permissions.
+fn copy_file(mut run: Run, source: str, part: str, found: std.sys.Stat, mut halted: Option<Halt>)
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+    let (from_folder, from_name) = files.paths.split(source)?
+    let (to_folder, to_name) = files.paths.split(part)?
+    let root = run.root.clone()
+    files.paths.in_folder(root, from_folder) { from =>
+        files.paths.in_folder(root, to_folder) { to => {
+            let input = std.sys.Fs.open("$from/$from_name", .ReadNonBlockNoFollow) catch { e => fail files.paths.from_io(e) }
+            defer std.sys.Fs.close_quiet(move input)
+            std.sys.Fs.remove("$to/$to_name") ?? ()
+            let mode = if found.mode == 0 { 0o644u32 } else { found.mode.to_u32() & 0o777 }
+            let output = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$to/$to_name"), .CreateNew, mode) catch { e => fail files.paths.from_io(e) }
+            let written = try write_copy(mut run, input, output, found, mut halted)
+            // Closing can be when a network disk says that it is full.
+            let closed = try std.sys.Fs.close(move output)
+            written?
+            if closed is .Err(e) { fail files.paths.from_io(e) }
+        } }?
+    }?
+}
+
+fn write_copy(mut run: Run, input: std.os.Fd, output: std.os.Fd, found: std.sys.Stat, mut halted: Option<Halt>)
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { files.paths.Error } {
+    let opened = std.sys.Fs.stat_fd(input) catch { e => fail files.paths.from_io(e) }
+    if !(opened.kind is .File) { fail .Changed }
+    let buffer = std.bytes.Bytes.with_capacity(CHUNK)
+    let copied = 0u64
+    while true {
+        if (try tick(mut run)) is .Err(halt) {
+            halted = .Some(halt)
+            fail .Failed
+        }
+        buffer.clear()
+        let count = std.sys.Fs.read_some_max(input, mut buffer, CHUNK) catch { e => fail files.paths.from_io(e) }
+        if count == 0 { break }
+        std.sys.Fs.write_all(output, buffer.view_of()) catch { e => fail files.paths.from_io(e) }
+        copied += count
+        // One that is being written could go on for ever.
+        if copied > opened.len { fail .Changed }
+        run.job.done_bytes += count.to_i64()
+    }
+    let after = std.sys.Fs.stat_fd(input) catch { e => fail files.paths.from_io(e) }
+    if copied != after.len || after.modified != opened.modified || opened.modified != found.modified || opened.inode != found.inode { fail .Changed }
+    // Not every disk can keep the time.
+    std.sys.Fs.set_times_fd(output, .Omit, .At { value: opened.modified }) ?? ()
+    std.sys.Fs.sync(output, .Ordered) catch { e => fail files.paths.from_io(e) }
+}
+
+/// Saves how far it got, if the last time was a while ago, and finds out whether it has to stop.
+fn tick(mut run: Run) needs { std.sys.Clock, sql.Db, Queue } fails { Halt } {
+    if Queue.is_closing() { fail .Closing }
+    let now = std.sys.Clock.now()
+    if now - run.saved_at >= SAVE_EVERY_NS || run.failures.len() >= PAGE.to_u64() { save(mut run)? }
+}
+
+fn save(mut run: Run) needs { std.sys.Clock, sql.Db } fails { Halt } {
+    let id = run.job.id
+    // First what went wrong: a step that is done twice is better than one that is forgotten.
+    let errors: Vec<str> = []
+    for f in run.failures { if !errors.contains(f.error) { errors.push(f.error.clone()) } }
+    for error in errors {
+        let seqs: Vec<sql.Query> = []
+        for f in run.failures { if f.error == error { seqs.push(sql.bind(f.seq)) } }
+        let query = sql.begin(seqs.len() + 3, 0)
+        query.push_query(sql"UPDATE transfer_items SET error = $error WHERE transfer_id = $id AND round = ${run.job.round} AND seq IN (")
+        query.push_query(sql.join_queries(seqs, ", "))
+        query.lit(")")
+        let _ = query.finish().exec() catch { _ => fail .Storage }
+    }
+    run.failures = []
+    let job = run.job
+    let status = sql"""
+        UPDATE transfers SET position = ${job.position}, done_files = ${job.done_files}, done_bytes = ${job.done_bytes},
+            failed = ${job.failed}, skipped = ${job.skipped}, current = ${run.current}
+        WHERE id = $id RETURNING status
+    """.scalar_opt<str>() catch { _ => fail .Storage }
+    run.saved_at = std.sys.Clock.now()
+    if status != .Some("running") { fail .Stopped }
+}

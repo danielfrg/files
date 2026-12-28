@@ -157,6 +157,17 @@ pub fn restore(root: str, ids: [str]) -> Vec<Moved> needs { std.sys.Fs, sql.Db }
     moved
 }
 
+/// Deletes what has this id for good. When not all of it can be, the rest stays in the list.
+pub fn erase(root: str, id: str) needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
+    let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+    let trash = files.paths.join(top, files.paths.TRASH)
+    // When all of the trash is away, like when the disk isn't there, it isn't deleted.
+    let stat = std.sys.Fs.stat(trash) catch { e => fail files.paths.from_io(e) }
+    if !(stat.kind is .Dir) || id.is_empty() || id.contains("/") || id.contains(".") { fail .Failed }
+    std.sys.Fs.remove_tree("$trash/$id") catch { e => fail files.paths.from_io(e) }
+    forget([id.clone()])
+}
+
 /// Puts it back where it was. Folders that are gone are made again. `false` when it is gone for good.
 fn put_back(root: str, item: Item) -> bool needs { std.sys.Fs } fails { files.paths.Error } {
     let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }

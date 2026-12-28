@@ -1,0 +1,255 @@
+/// Writing down all the steps of a transfer, before the first is done. So it is known how much there is to do, and which
+/// files need an answer.
+namespace files.transfers
+
+/// How many items are written in one statement. SQLite takes 999 values.
+const BATCH: u64 = 80
+const PAGE: i64 = 500
+
+/// The steps so far.
+struct Plan {
+    rows: Vec<Item>,
+    seq: i64,
+    files: i64,
+    bytes: i64,
+    conflicts: i64,
+}
+
+/// Writes down the steps, and what is next: to do them, or to wait for an answer. `false` when there is nothing to do now.
+fn plan(mut run: Run) -> bool needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { Halt } {
+    let id = run.job.id
+    let round = run.job.round
+    let _ = sql"DELETE FROM transfer_items WHERE transfer_id = $id AND round >= $round".exec() catch { _ => fail .Storage }
+    let plan = Plan { rows: [], seq: 0, files: 0, bytes: 0, conflicts: 0 }
+    if round > 0 {
+        plan_again(mut run, mut plan)?
+    } else if run.job.kind == "erase" {
+        let until = run.job.sources.parse_i64() ?? 0
+        // The newest last: until then, it can still be restored.
+        plan.files = sql"""
+            INSERT INTO transfer_items (transfer_id, round, seq, kind, source, target, size, modified, there_size, there_modified, choice, error)
+            SELECT $id, 0, row_number() OVER (ORDER BY deleted_at, rowid) - 1, 'erase', id, path, size, deleted_at, 0, 0, '', ''
+            FROM trash WHERE deleted_at <= $until
+        """.exec() catch { _ => fail .Storage }
+    } else {
+        let sources: Vec<str> = std.json.decode<Vec<str>>(run.job.sources) catch { _ => fail .Storage }
+        for source in sources { plan_top(mut run, mut plan, source)? }
+    }
+    write(run, mut plan)?
+
+    let fails_all = run.job.choice == "fail" && plan.conflicts > 0
+    if fails_all {
+        let _ = sql"""
+            UPDATE transfer_items SET choice = '', error = 'Exists' WHERE transfer_id = $id AND round = $round AND choice = 'ask'
+        """.exec() catch { _ => fail .Storage }
+    }
+    let status = if fails_all { "failed" } else if plan.conflicts > 0 { "asking" } else { "running" }
+    let failed = if fails_all { plan.conflicts } else { 0 }
+    let conflicts = if fails_all { 0 } else { plan.conflicts }
+    let finished = if fails_all { now_ms() } else { 0 }
+    let changed = sql"""
+        UPDATE transfers SET status = $status, planned = 1, position = 0, total_files = ${plan.files}, total_bytes = ${plan.bytes},
+            conflicts = $conflicts, failed = $failed, finished_at = $finished
+        WHERE id = $id AND status = 'running'
+    """.exec() catch { _ => fail .Storage }
+    if changed == 0 { fail .Stopped }
+    run.job.planned = 1
+    status == "running"
+}
+
+/// What went wrong in the last round, and the folders that are taken away after moving what was in them.
+fn plan_again(mut run: Run, mut plan: Plan) needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { Halt } {
+    let id = run.job.id
+    let last = run.job.round - 1
+    let after = -1
+    while true {
+        let items = sql"""
+            SELECT seq, kind, source, target, size, modified, there_size, there_modified, choice, error FROM transfer_items
+            WHERE transfer_id = $id AND round = $last AND seq > $after AND (error <> '' OR kind = 'leave') ORDER BY seq LIMIT $PAGE
+        """.query_as<Item>() catch { _ => fail .Storage }
+        if items.is_empty() { return }
+        for item in items {
+            after = item.seq
+            if item.kind == "erase" {
+                plan.files += 1
+                push(run, mut plan, "erase", item.source, item.target, .None, .None)?
+            } else if item.error.is_empty() {
+                push(run, mut plan, item.kind, item.source, item.target, .None, .None)?
+            } else {
+                add(mut run, mut plan, item.source, item.target, false)?
+            }
+        }
+    }
+}
+
+/// One of the things that people chose.
+fn plan_top(mut run: Run, mut plan: Plan, source: str) needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { Halt } {
+    let result = try {
+        let (folder, name) = files.paths.split(source)?
+        let target = files.paths.join(run.job.target, name)
+        let is_here = folder == run.job.target
+        if is_here && run.is_move() { "" } else {
+            let place = files.paths.real(run.root, run.job.target)?
+            let found = look(run.root, source)?
+            if found.kind is .Dir && files.paths.is_inside(files.paths.real(run.root, source)?, place) { fail files.paths.Error.IntoItself }
+            let there = look_if_there(run.root, target)?
+            let is_itself = there is .Some(other) && files.changes.is_same(found, other)
+            // A copy next to the original gets a name of its own.
+            if is_itself && !run.is_move() { free_name(run.root, target, found.kind is .Dir)? } else { target }
+        }
+    }
+    match result {
+        .Ok(target) => if !target.is_empty() { add(mut run, mut plan, source, target, false)? }
+        .Err(e) => push_failed(run, mut plan, source, files.paths.join(run.job.target, last_name(source)), e)?
+    }
+}
+
+/// Adds the steps for `source`, and for all that is in it. `is_new` when the folder of `target` is made by this too, so
+/// that nothing can be there.
+fn add(mut run: Run, mut plan: Plan, source: str, target: str, is_new: bool)
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { Halt } {
+    run.current = last_name(source)
+    tick(mut run)?
+    let found = match try look(run.root, source) {
+        .Ok(stat) => stat,
+        .Err(e) => return push_failed(run, mut plan, source, target, e)?,
+    }
+    let there: Option<std.sys.Stat> = .None
+    if !is_new {
+        match try look_if_there(run.root, target) {
+            .Ok(stat) => there = stat,
+            .Err(e) => return push_failed(run, mut plan, source, target, e)?,
+        }
+    }
+    let stays = run.is_move() && is_on_disk_of(run.root, found, target)
+    match found.kind {
+        .Dir => {
+            if there is .None && stays {
+                plan.files += 1
+                return push(run, mut plan, "tree", source, target, .Some(found), .None)?
+            }
+            if there is .Some(other) && !(other.kind is .Dir) { return push_failed(run, mut plan, source, target, .Exists)? }
+            let listed = match try list_folder(run.root, source) {
+                .Ok(listed) => listed,
+                .Err(e) => return push_failed(run, mut plan, source, target, e)?,
+            }
+            push(run, mut plan, "folder", source, target, .None, .None)?
+            for bytes in listed.invalid {
+                let name = std.text.from_utf8_lossy(bytes)
+                push_failed(run, mut plan, files.paths.join(source, name), files.paths.join(target, name), .Special)?
+            }
+            for entry in listed.entries {
+                // Another transfer is still writing it.
+                if entry.name.starts_with(files.paths.PART) { continue }
+                add(mut run, mut plan, files.paths.join(source, entry.name), files.paths.join(target, entry.name), there is .None)?
+            }
+            if run.is_move() { push(run, mut plan, "leave", source, target, .None, .None)? }
+        }
+        .File | .Symlink => {
+            plan.files += 1
+            let is_file = found.kind is .File
+            if is_file && !stays { plan.bytes += found.len.to_i64() }
+            push(run, mut plan, if is_file { "file" } else { "link" }, source, target, .Some(found), there)?
+        }
+        .Other => push_failed(run, mut plan, source, target, .Special)?
+    }
+}
+
+/// Whether it can get to `target` by only changing its path.
+fn is_on_disk_of(root: str, found: std.sys.Stat, target: str) -> bool needs { std.sys.Fs } {
+    let folder = try {
+        let (folder, _name) = files.paths.split(target)?
+        let place = files.paths.real(root, folder)?
+        std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
+    }
+    folder is .Ok(stat) && stat.dev == found.dev
+}
+
+fn list_folder(root: str, path: str) -> std.os.DirListing needs { std.sys.Fs } fails { files.paths.Error } {
+    files.paths.in_folder(root, path) { place => std.sys.Fs.list_lossless(place) catch { e => fail files.paths.from_io(e) } }?
+}
+
+fn push(run: Run, mut plan: Plan, kind: str, source: str, target: str, found: Option<std.sys.Stat>, there: Option<std.sys.Stat>)
+    needs { sql.Db } fails { Halt } {
+    let choice = ""
+    if there.is_some() {
+        choice = if run.job.choice == "fail" { "ask" } else { run.job.choice.clone() }
+        if choice == "ask" { plan.conflicts += 1 }
+    }
+    let (size, modified) = facts(found)
+    let (there_size, there_modified) = facts(there)
+    append(run, mut plan, Item {
+        seq: plan.seq, kind: kind.clone(), source: source.clone(), target: target.clone(), size, modified, there_size, there_modified, choice, error: "",
+    })?
+}
+
+fn push_failed(run: Run, mut plan: Plan, source: str, target: str, error: files.paths.Error) needs { sql.Db } fails { Halt } {
+    plan.files += 1
+    append(run, mut plan, Item {
+        seq: plan.seq, kind: "file", source: source.clone(), target: target.clone(), size: 0, modified: 0, there_size: 0, there_modified: 0,
+        choice: "", error: error_word(error),
+    })?
+}
+
+fn append(run: Run, mut plan: Plan, move item: Item) needs { sql.Db } fails { Halt } {
+    plan.rows.push(move item)
+    plan.seq += 1
+    if plan.rows.len() >= BATCH { write(run, mut plan)? }
+}
+
+fn write(run: Run, mut plan: Plan) needs { sql.Db } fails { Halt } {
+    if plan.rows.is_empty() { return }
+    let id = run.job.id
+    let round = run.job.round
+    let columns = ["transfer_id", "round", "seq", "kind", "source", "target", "size", "modified", "there_size", "there_modified", "choice", "error"]
+    let _ = sql.insert_many("transfer_items", columns, plan.rows) { item, mut row =>
+        row.push(id.to_val()?)
+        row.push(round.to_val()?)
+        row.push(item.seq.to_val()?)
+        row.push(item.kind.to_val()?)
+        row.push(item.source.to_val()?)
+        row.push(item.target.to_val()?)
+        row.push(item.size.to_val()?)
+        row.push(item.modified.to_val()?)
+        row.push(item.there_size.to_val()?)
+        row.push(item.there_modified.to_val()?)
+        row.push(item.choice.to_val()?)
+        row.push(item.error.to_val()?)
+    } catch { _ => fail .Storage }
+    plan.rows = []
+}
+
+/// The size, and the time in milliseconds since 1970.
+fn facts(stat: Option<std.sys.Stat>) -> (i64, i64) {
+    let .Some(s) = stat else { return (0, 0) }
+    (if s.kind is .File { s.len.to_i64() } else { 0 }, s.modified.ns / 1_000_000)
+}
+
+fn last_name(path: str) -> str { path[(path.rfind("/") ?? 0) + 1..path.len()].clone() }
+
+/// What is at `path`. A link isn't followed.
+fn look(root: str, path: str) -> std.sys.Stat needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(path)?
+    if files.paths.is_trash(root, folder, name)? { fail .NotFound }
+    files.paths.in_folder(root, folder) { place => std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) } }?
+}
+
+fn look_if_there(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { files.paths.Error } {
+    match try look(root, path) {
+        .Ok(stat) => .Some(stat),
+        .Err(e) => if e == .NotFound { .None } else { fail e },
+    }
+}
+
+/// `path`, or `film (2).mkv` when that is taken, and so on.
+fn free_name(root: str, path: str, is_folder: bool) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(path)?
+    let dot = if is_folder { 0 } else { name.rfind(".") ?? 0 }
+    let cut = if dot == 0 { name.len() } else { dot }
+    let next = path.clone()
+    for i in 2u64..10_000 {
+        if look_if_there(root, next)? is .None { return next }
+        next = files.paths.join(folder, "${name[0..cut]} ($i)${name[cut..name.len()]}")
+    }
+    fail .Exists
+}

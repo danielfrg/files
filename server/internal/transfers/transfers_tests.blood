@@ -1,0 +1,285 @@
+namespace files.transfers
+
+bundle Fresh = { std.sys.Host, sql.sqlite.Memory, Queue.Live }
+
+/// Runs `f` with a new folder and an empty database. In it: `film.mkv` ("film"), `shows/one/a` ("a"), `shows/b` ("b"),
+/// `link` to `film.mkv`, and the folder `to`.
+fn with_root(f: |str| -> () from { f } fails E)
+    needs { std.sys.Fs, std.sys.Env, sql.Db } fails { std.sys.IoError, sql.Error, E } {
+    sql.migrate(files.database.TABLES)?
+    let dir = std.r#test.TempDir.with_prefix("transfers")?
+    defer dir.close_quiet()
+    let root = "${dir.path()}/root"
+    std.sys.Fs.make_dir_all("$root/shows/one")?
+    std.sys.Fs.create_dir("$root/to")?
+    std.sys.write_text("$root/film.mkv", "film")?
+    std.sys.write_text("$root/shows/one/a", "a")?
+    std.sys.write_text("$root/shows/b", "b")?
+    std.sys.Fs.symlink("film.mkv", "$root/link")?
+    f(root)?
+}
+
+/// All that is in the root, but the trash: `film.mkv=film shows/ shows/b=b`.
+fn tree(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<str> = []
+    walk(root, "", mut all)?
+    std.text.join(all, " ")
+}
+
+fn walk(root: str, path: str, mut all: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(if path.is_empty() { root } else { "$root/$path" })? {
+        if entry.name == files.paths.TRASH { continue }
+        let at = if path.is_empty() { entry.name.clone() } else { "$path/${entry.name}" }
+        match entry.kind {
+            .Dir => {
+                all.push("$at/")
+                walk(root, at, mut all)?
+            }
+            .Symlink => all.push("$at>${std.sys.Fs.read_link("$root/$at")?}")
+            _ => all.push("$at=${std.sys.Fs.read_text("$root/$at") ?? "?"}")
+        }
+    }
+}
+
+const BEFORE: str = "film.mkv=film link>film.mkv shows/ shows/b=b shows/one/ shows/one/a=a to/"
+
+/// Does it, and returns how it ended.
+fn does(root: str, kind: Kind, paths: [str], target: str, choice: Choice) -> Transfer
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { files.paths.Error } {
+    let made = create(root, kind, paths, target, choice, "ada")?
+    assert run(root, made.id) is .Ok(_)
+    show(made.id)?
+}
+
+fn refused(root: str, paths: [str], target: str) -> str needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } {
+    let _made = create(root, .Copy, paths, target, .Ask, "ada") catch { e => return error_word(e) }
+    "taken"
+}
+
+fn wrong(id: i64) -> str needs { sql.Db } fails { files.paths.Error } {
+    let all: Vec<str> = []
+    for item in problems(id, 10)? { all.push("${item.source}:${if item.error.is_empty() { item.choice } else { item.error }}") }
+    std.text.join(all, " ")
+}
+
+test "files, folders and links are copied, with their time and permissions" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.Fs.set_times("$root/film.mkv", .Omit, .At { value: std.time.Timestamp { ns: 1_600_000_000_000_000_000 } })?
+            let done = does(root, .Copy, ["/film.mkv", "/shows", "/link"], "/to", .Ask)?
+            assert done.status == "done"
+            assert (done.done_files, done.total_files) == (4, 4)
+            assert (done.done_bytes, done.total_bytes) == (6, 6)
+            assert (done.name, done.count, done.origin) == ("film.mkv", 3, "/")
+            assert done.finished > 0
+            assert tree(root)? == "$BEFORE to/film.mkv=film to/link>film.mkv to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+            assert std.sys.Fs.stat("$root/to/film.mkv")?.modified.ns == 1_600_000_000_000_000_000
+            assert std.sys.Fs.stat("$root/to/film.mkv")?.mode == std.sys.Fs.stat("$root/film.mkv")?.mode
+            // Nothing is kept of what went well.
+            assert sql"SELECT count(*) FROM transfer_items".scalar<i64>()? == 0
+        }?
+    }
+}
+
+test "moving gives another place, and copies nothing" {
+    provide { Fresh } {
+        with_root { root =>
+            let inode = std.sys.Fs.stat("$root/film.mkv")?.inode
+            let done = does(root, .Move, ["/film.mkv", "/shows", "/link"], "/to", .Ask)?
+            assert (done.status, done.total_files, done.total_bytes) == ("done", 3, 0)
+            assert tree(root)? == "to/ to/film.mkv=film to/link>film.mkv to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+            assert std.sys.Fs.stat("$root/to/film.mkv")?.inode == inode
+        }?
+    }
+}
+
+test "a copy next to the original gets another name" {
+    provide { Fresh } {
+        with_root { root =>
+            for _ in 0..2 { assert does(root, .Copy, ["/film.mkv", "/shows"], "/", .Ask)?.status == "done" }
+            assert std.sys.Fs.read_text("$root/film (2).mkv")? == "film"
+            assert std.sys.Fs.read_text("$root/film (3).mkv")? == "film"
+            assert std.sys.Fs.read_text("$root/shows (3)/one/a")? == "a"
+            // Moving there changes nothing.
+            let before = tree(root)?
+            assert does(root, .Move, ["/film.mkv"], "/", .Ask)?.status == "done"
+            assert tree(root)? == before
+        }?
+    }
+}
+
+test "nothing goes into itself" {
+    provide { Fresh } {
+        with_root { root =>
+            assert refused(root, ["/shows"], "/shows") == "IntoItself"
+            assert refused(root, ["/shows"], "/shows/one") == "IntoItself"
+            assert refused(root, ["/"], "/to") == "IntoItself"
+            // Through a link it only shows later.
+            std.sys.Fs.symlink("shows/one", "$root/way")?
+            let done = does(root, .Copy, ["/shows"], "/way", .Ask)?
+            assert done.status == "failed"
+            assert wrong(done.id)? == "/shows:IntoItself"
+            assert std.sys.Fs.list("$root/shows/one")?.len() == 1
+        }?
+    }
+}
+
+test "what isn't there or can't be used is refused" {
+    provide { Fresh } {
+        with_root { root =>
+            assert refused(root, ["/film.mkv"], "/gone") == "NotFound"
+            assert refused(root, ["/film.mkv"], "/film.mkv") == "NotFolder"
+            assert refused(root, ["/shows"], "/film.mkv") == "NotFolder"
+            assert refused(root, [], "/to") == "Bad"
+            assert refused(root, ["/../x"], "/to") == "Bad"
+            assert refused(root, ["/film.mkv"], "/.files-trash") == "Outside"
+            let done = does(root, .Copy, ["/gone", "/film.mkv", "/.files-trash"], "/to", .Ask)?
+            assert (done.status, done.failed, done.done_files, done.total_files) == ("failed", 2, 1, 3)
+            assert wrong(done.id)? == "/gone:NotFound /.files-trash:NotFound"
+            assert std.sys.Fs.read_text("$root/to/film.mkv")? == "film"
+        }?
+    }
+}
+
+/// `to` has a `film.mkv` ("old") and a `shows/b` ("old b") already.
+fn with_conflicts(f: |str| -> () from { f } fails E)
+    needs { std.sys.Fs, std.sys.Env, sql.Db } fails { std.sys.IoError, sql.Error, E } {
+    with_root { root =>
+        std.sys.Fs.create_dir("$root/to/shows")?
+        std.sys.write_text("$root/to/film.mkv", "old")?
+        std.sys.write_text("$root/to/shows/b", "old b")?
+        f(root)?
+    }?
+}
+
+test "it asks before anything is written, and takes an answer for one or for all" {
+    provide { Fresh } {
+        with_conflicts { root =>
+            let before = tree(root)?
+            let asks = does(root, .Copy, ["/film.mkv", "/shows"], "/to", .Ask)?
+            assert (asks.status, asks.conflicts) == ("asking", 2)
+            assert tree(root)? == before
+            let items = problems(asks.id, 10)?
+            assert items[0].source == "/film.mkv"
+            assert items[0].target == "/to/film.mkv"
+            assert (items[0].size, items[0].there_size) == (4, 3)
+
+            answer(asks.id, .Some(items[0].seq), .Replace)?
+            assert (show(asks.id)?.status, show(asks.id)?.conflicts) == ("asking", 1)
+            answer(asks.id, .None, .KeepBoth)?
+            assert show(asks.id)?.status == "waiting"
+            assert (try answer(asks.id, .None, .Skip)) is .Err(.NotFound)
+            assert run(root, asks.id) is .Ok(_)
+            assert show(asks.id)?.status == "done"
+            assert std.sys.Fs.read_text("$root/to/film.mkv")? == "film"
+            assert std.sys.Fs.read_text("$root/to/shows/b")? == "old b"
+            assert std.sys.Fs.read_text("$root/to/shows/b (2)")? == "b"
+            assert std.sys.Fs.read_text("$root/to/shows/one/a")? == "a"
+            // What was replaced can come back.
+            let trashed = files.trash.list(0, 10)?
+            assert trashed.total == 1
+            assert trashed.items[0].path == "/to/film.mkv"
+        }?
+    }
+}
+
+test "folders are merged when they move" {
+    provide { Fresh } {
+        with_conflicts { root =>
+            let done = does(root, .Move, ["/shows"], "/to", .Skip)?
+            assert (done.status, done.skipped) == ("done", 1)
+            // The one that was skipped stays, and so does its folder.
+            assert tree(root)? == "film.mkv=film link>film.mkv shows/ shows/b=b to/ to/film.mkv=old to/shows/ to/shows/b=old b to/shows/one/ to/shows/one/a=a"
+            assert does(root, .Move, ["/shows", "/film.mkv"], "/to", .Replace)?.status == "done"
+            assert tree(root)? == "link>film.mkv to/ to/film.mkv=film to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+            assert files.trash.list(0, 10)?.total == 2
+        }?
+    }
+}
+
+test "without an answer to give, a conflict stops all of it" {
+    provide { Fresh } {
+        with_conflicts { root =>
+            let before = tree(root)?
+            let done = does(root, .Copy, ["/film.mkv", "/shows"], "/to", .Fail)?
+            assert (done.status, done.failed, done.conflicts) == ("failed", 2, 0)
+            assert wrong(done.id)? == "/film.mkv:Exists /shows/b:Exists"
+            assert tree(root)? == before
+            // Trying again starts from the beginning.
+            retry(done.id, .Skip)?
+            assert run(root, done.id) is .Ok(_)
+            let again = show(done.id)?
+            assert (again.status, again.skipped, again.done_files, again.failed) == ("done", 2, 1, 0)
+        }?
+    }
+}
+
+test "a folder never takes the place of a file, nor a file that of a folder" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.write_text("$root/to/shows", "a file")?
+            std.sys.Fs.create_dir("$root/to/film.mkv")?
+            let done = does(root, .Move, ["/shows", "/film.mkv"], "/to", .Replace)?
+            assert (done.status, done.failed) == ("failed", 2)
+            assert tree(root)? == "$BEFORE to/film.mkv/ to/shows=a file"
+        }?
+    }
+}
+
+test "only what went wrong is tried again" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.write_text("$root/to/shows", "in the way")?
+            let done = does(root, .Move, ["/shows", "/film.mkv"], "/to", .Ask)?
+            assert (done.status, done.failed, done.done_files) == ("failed", 1, 1)
+            std.sys.Fs.remove("$root/to/shows")?
+            retry(done.id, .Ask)?
+            assert (try retry(done.id, .Ask)) is .Err(.NotFound)
+            assert run(root, done.id) is .Ok(_)
+            let again = show(done.id)?
+            assert (again.status, again.failed, again.total_files) == ("done", 0, 1)
+            assert tree(root)? == "link>film.mkv to/ to/film.mkv=film to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+        }?
+    }
+}
+
+test "emptying the trash deletes what was in it, and nothing that came later" {
+    provide { Fresh } {
+        with_root { root =>
+            assert (try empty_trash(std.i64.MAX, "ada")) is .Err(.NotFound)
+            let _gone = files.trash.put(root, ["/film.mkv", "/shows"], "ada")
+            let until = files.trash.list(0, 1)?.items[0].deleted
+            std.sys.Clock.sleep(std.time.millis(3))
+            let _gone = files.trash.put(root, ["/link"], "ada")
+            let made = empty_trash(until, "ada")?
+            assert (made.kind, made.count) == ("erase", 2)
+            assert run(root, made.id) is .Ok(_)
+            assert (show(made.id)?.status, show(made.id)?.done_files) == ("done", 2)
+            let left = files.trash.list(0, 10)?
+            assert left.total == 1
+            assert left.items[0].path == "/link"
+            assert std.sys.Fs.list("$root/${files.paths.TRASH}")?.len() == 1
+            assert tree(root)? == "to/"
+        }?
+    }
+}
+
+test "those that ended can be forgotten" {
+    provide { Fresh } {
+        with_conflicts { root =>
+            assert does(root, .Copy, ["/link"], "/to", .Ask)?.status == "done"
+            let asks = does(root, .Copy, ["/film.mkv"], "/to", .Ask)?
+            assert list()?.len() == 2
+            // What needs something comes first.
+            assert list()?[0].id == asks.id
+            clear()
+            assert list()?.len() == 1
+            cancel(asks.id)?
+            assert (try cancel(asks.id)) is .Err(.NotFound)
+            assert (try answer(asks.id, .None, .Skip)) is .Err(.NotFound)
+            clear()
+            assert list()?.is_empty()
+            assert sql"SELECT count(*) FROM transfer_items".scalar<i64>()? == 0
+        }?
+    }
+}
