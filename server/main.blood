@@ -15,10 +15,11 @@ pub fn main()
             // The usual mode needs shared memory, which network storage doesn't have.
             sql.sqlite.Sqlite.pragma_exec("journal_mode = DELETE")?
             files.accounts.start(settings.admin_username, settings.admin_password)?
-            provide { files.database.Database.Queue, files.accounts.Attempts.InMemory } {
+            provide { files.database.Database.Queue, files.transfers.Queue.Live, files.accounts.Attempts.InMemory } {
                 provide {
                     files.services.Accounts.Live, files.services.CookieRules.Of(settings.secure_cookie),
-                    files.services.Files.In(settings.root), files.services.Trash.In(settings.root), files.services.Status.Live,
+                    files.services.Files.In(settings.root), files.services.Trash.In(settings.root), files.services.Transfers.In(settings.root),
+                    files.services.Status.Live,
                     files.services.WebFiles.In(settings.web), files.inertia.Assets.Of(frontend),
                 } {
                     provide { files.bootstrap.App, files.bootstrap.OnWorkers } { files.bootstrap.run(settings)? }

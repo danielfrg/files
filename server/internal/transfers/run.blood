@@ -361,10 +361,10 @@ fn write_copy(mut run: Run, input: std.os.Fd, output: std.os.Fd, found: std.sys.
         buffer.clear()
         let count = std.sys.Fs.read_some_max(input, mut buffer, CHUNK) catch { e => fail files.paths.from_io(e) }
         if count == 0 { break }
-        std.sys.Fs.write_all(output, buffer.view_of()) catch { e => fail files.paths.from_io(e) }
         copied += count
         // One that is being written could go on for ever.
         if copied > opened.len { fail .Changed }
+        std.sys.Fs.write_all(output, buffer.view_of()) catch { e => fail files.paths.from_io(e) }
         run.job.done_bytes += count.to_i64()
     }
     let after = std.sys.Fs.stat_fd(input) catch { e => fail files.paths.from_io(e) }

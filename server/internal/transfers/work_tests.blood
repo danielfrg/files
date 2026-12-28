@@ -1,0 +1,47 @@
+namespace files.transfers
+
+test "workers do what waits, and what comes later" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, Queue.Live } {
+        with_root { root =>
+            // From before the server stopped.
+            let _ = create(root, .Copy, ["/film.mkv"], "/to", .Ask, "ada")?
+            provide { Queue.Live } {
+                resume()?
+                let ended = scope {
+                    let database = fork { files.database.serve() }
+                    let first = fork { work_shared(root) }
+                    let second = fork { work_shared(root) }
+                    let ended = start_and_wait(root)
+                    Queue.close()
+                    std.tasks.Task.join_ok<()>(move first)
+                    std.tasks.Task.join_ok<()>(move second)
+                    files.database.Database.close()
+                    std.tasks.Task.join_ok<()>(move database)
+                    ended
+                }
+                assert ended == "done done done"
+                assert std.sys.Fs.list("$root/to")?.len() == 3
+            }
+        }?
+    }
+}
+
+fn work_shared(root: str) needs { files.database.Database, Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    provide { files.database.Shared } { work(root) }
+}
+
+/// Starts two more, and returns how all of them ended.
+fn start_and_wait(root: str) -> str needs { files.database.Database, Queue, std.sys.Fs, std.sys.Clock } {
+    provide { files.database.Shared } {
+        for path in ["/shows", "/link"] { let _: Option<Transfer> = try create(root, .Copy, [path.clone()], "/to", .Ask, "ada") }
+        let ended = ""
+        for _ in 0..500 {
+            let words: Vec<str> = []
+            for t in list() ?? [] { words.push(t.status.clone()) }
+            ended = std.text.join(words, " ")
+            if ended == "done done done" { break }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        ended
+    }
+}

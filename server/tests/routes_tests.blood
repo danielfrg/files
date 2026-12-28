@@ -79,6 +79,40 @@ layer TestTrash: files.services.Trash {
     }
 }
 
+/// Answers with what was asked. Only the transfer 7 is there.
+layer TestTransfers: files.services.Transfers {
+    fn start(kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice, username: str) -> files.transfers.Transfer fails { files.paths.Error } {
+        if target == "/full" { fail .Full }
+        test_transfer("$kind $choice", username, target, paths[0])
+    }
+    fn empty_trash(until: i64, username: str) -> files.transfers.Transfer fails { files.paths.Error } { test_transfer("erase", username, "", "$until") }
+    fn list() -> Vec<files.transfers.Transfer> fails { files.paths.Error } { [test_transfer("copy", "ada", "/to", "film")] }
+    fn show(id: i64) -> files.transfers.Transfer fails { files.paths.Error } {
+        if id != 7 { fail .NotFound }
+        test_transfer("copy", "ada", "/to", "film")
+    }
+    fn problems(_id: i64, _limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error } {
+        let asks = files.transfers.Item {
+            seq: 3, kind: "file", source: "/film", target: "/to/film", size: 1, modified: 2, there_size: 3, there_modified: 4, choice: "ask", error: "",
+        }
+        let failed = asks.clone()
+        failed.choice = ""
+        failed.error = "Full"
+        [asks, failed]
+    }
+    fn answer(id: i64, item: Option<i64>, _choice: files.transfers.Choice) fails { files.paths.Error } { if id != 7 || item == .Some(9) { fail .NotFound } }
+    fn cancel(id: i64) fails { files.paths.Error } { if id != 7 { fail .NotFound } }
+    fn retry(id: i64, _choice: files.transfers.Choice) fails { files.paths.Error } { if id != 7 { fail .NotFound } }
+    fn clear() {}
+}
+
+fn test_transfer(kind: str, username: str, target: str, name: str) -> files.transfers.Transfer {
+    files.transfers.Transfer {
+        id: 7, kind: kind.clone(), status: "waiting", username: username.clone(), target: target.clone(), name: name.clone(), count: 1, origin: "/",
+        planned: 0, total_files: 0, done_files: 0, total_bytes: 0, done_bytes: 0, failed: 0, skipped: 0, conflicts: 0, current: "", created: 5, finished: 0,
+    }
+}
+
 layer TestCookies: files.services.CookieRules { fn secure() -> bool { true } }
 layer TestWeb: files.services.WebFiles { fn dir() -> str { "/web" } }
 
@@ -89,6 +123,7 @@ bundle TestApp = {
     TestAccounts,
     TestFiles,
     TestTrash,
+    TestTransfers,
     TestWeb,
     TestAssets,
     std.sys.MemFs,
@@ -319,5 +354,60 @@ test "at most 100 things go in one request" {
             assert http.call(.Post, "/api/trash", "$SESSION$JSON", "{\"paths\":[$all]}").status == status
             assert http.call(.Post, "/api/trash/restore", "$SESSION$JSON", "{\"ids\":[$all]}").status == status
         }
+    }
+}
+
+test "copying and moving are started as asked" {
+    provide { TestApp } {
+        let copy = http.call(.Post, "/api/transfers", "$SESSION$JSON", r#"{"kind":"copy","paths":["/a"],"target":"/to"}"#)
+        assert copy.status == 202
+        // Whoever doesn't say what to do with names that are taken gets nothing half done.
+        assert body_of(copy).contains(r#""kind":"Kind.Copy Choice.Fail","status":"waiting","username":"ada","target":"/to","name":"/a""#)
+        let move_it = http.call(.Post, "/api/transfers", "$SESSION$JSON", r#"{"kind":"move","paths":["/a"],"target":"/to","choice":"ask"}"#)
+        assert body_of(move_it).contains("Kind.Move Choice.Ask")
+        for (body, status) in [
+            (r#"{"kind":"erase","paths":["/a"],"target":"/to"}"#, 422u16), (r#"{"kind":"copy","paths":["/a"],"target":"/to","choice":"x"}"#, 422),
+            (r#"{"kind":"copy","paths":["/a"],"target":"/full"}"#, 507), ("{}", 422),
+        ] { assert http.call(.Post, "/api/transfers", "$SESSION$JSON", body).status == status }
+    }
+}
+
+test "transfers are listed, answered, cancelled and tried again" {
+    provide { TestApp } {
+        let all = http.call(.Get, "/api/transfers", SESSION)
+        assert (all.status, all.header("Cache-Control")) == (200, .Some("no-store"))
+        assert body_of(all).starts_with(r#"{"transfers":[{"id":7,"#)
+        let one = body_of(http.call(.Get, "/api/transfers/7", SESSION))
+        assert one.contains(r#""problems":[{"item":3,"source":"/film","target":"/to/film","size":1,"modified":2,"there_size":3,"there_modified":4,"code":"","detail":""}"#)
+        assert one.contains(r#""code":"full","detail":"The disk is full""#)
+        for (path, body, status) in [
+            ("7/answer", r#"{"choice":"skip"}"#, 200u16), ("7/answer", r#"{"choice":"replace","item":3}"#, 200),
+            ("7/answer", r#"{"choice":"replace","item":9}"#, 404), ("7/answer", r#"{"choice":"ask"}"#, 422), ("7/answer", r#"{"choice":"fail"}"#, 422),
+            ("8/answer", r#"{"choice":"skip"}"#, 404), ("7/cancel", "{}", 200), ("8/cancel", "{}", 404), ("7/retry", "{}", 200),
+            ("7/retry", r#"{"choice":"ask"}"#, 200), ("8/retry", "{}", 404), ("x/cancel", "{}", 404), ("clear", "{}", 200),
+        ] {
+            let res = http.call(.Post, "/api/transfers/$path", "$SESSION$JSON", body)
+            assert "$path $body ${res.status}" == "$path $body $status"
+        }
+        assert http.call(.Get, "/api/transfers/8", SESSION).status == 404
+    }
+}
+
+test "only those who may can start transfers and empty the trash, and only from this app" {
+    provide { TestApp } {
+        let emptied = http.call(.Post, "/api/trash/empty", "$SESSION$JSON", r#"{"until":12}"#)
+        assert emptied.status == 202
+        assert body_of(emptied).contains(r#""kind":"erase""#)
+        for (path, body) in [
+            ("/api/trash/empty", r#"{"until":12}"#), ("/api/transfers", r#"{"kind":"copy","paths":["/a"],"target":"/to"}"#),
+            ("/api/transfers/7/answer", r#"{"choice":"skip"}"#), ("/api/transfers/7/cancel", "{}"), ("/api/transfers/7/retry", "{}"),
+            ("/api/transfers/clear", "{}"),
+        ] {
+            assert http.call(.Post, path, "$MEMBER$JSON", body).status == 403
+            assert http.call(.Post, path, JSON, body).status == 401
+            assert http.call(.Post, path, "${SESSION}Host: files.example.com\r\nOrigin: https://evil.example.net\r\n$JSON", body).status == 403
+        }
+        assert http.call(.Get, "/api/transfers", MEMBER).status == 403
+        assert http.call(.Get, "/api/transfers/7", MEMBER).status == 403
     }
 }

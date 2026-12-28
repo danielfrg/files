@@ -16,15 +16,16 @@ layer SlowFiles: files.services.Files {
 test "a slow disk doesn't keep others waiting" {
     provide {
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Signals.Test,
-        std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue,
+        std.sys.Random.Live, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, files.transfers.Queue.Live,
     } {
+        sql.migrate(files.database.TABLES)?
         let port = free_port()?
         let settings = files.settings.Settings {
             host: std.sys.Ipv4Addr.LOCALHOST, port, web: "/web", vite: .None, root: "/", database: "",
             admin_username: .None, admin_password: .None, secure_cookie: false,
         }
         provide {
-            files.services.Status.Live, TestCookies, TestAccounts, SlowFiles, TestTrash, TestWeb, TestAssets,
+            files.services.Status.Live, TestCookies, TestAccounts, SlowFiles, TestTrash, TestTransfers, TestWeb, TestAssets,
         } {
             provide { files.bootstrap.App, files.bootstrap.OnWorkers } {
                 let (healthy_ms, listed_ms, listing) = scope {

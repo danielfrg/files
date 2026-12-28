@@ -2,7 +2,11 @@
 namespace files.permissions
 
 @derive(Copy, Eq, Show)
-pub enum Action { Read, Write }
+pub enum Action {
+    Read, Write,
+    /// Deleting for good. Only for people in the browser: no token may ever do this.
+    Erase,
+}
 
 /// Whether a user with `role` may do `action` in `path`. Folders for members come later: until then they have none.
 pub fn may(role: str, _action: Action, _path: str) -> bool { role == "admin" }

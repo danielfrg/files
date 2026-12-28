@@ -1,0 +1,128 @@
+/// Copying and moving, which go on in the background: the answer is how the transfer is now.
+namespace files.handlers.api.transfers
+
+/// How many can be copied or moved at once. Folders count as one.
+const MAX_PATHS: u64 = 10_000
+/// How many files that need an answer or went wrong are shown.
+const MAX_PROBLEMS: i64 = 100
+
+/// `kind` is copy or move, and `choice` what to do with names that are taken: ask, skip, keep_both, replace, or fail,
+/// which does nothing at all then.
+@derive(std.Json, Eq, Show)
+pub struct NewTransfer { kind: str, paths: Vec<str>, target: str, choice: Option<str> }
+
+/// For the file `item`, or for all that wait for an answer.
+@derive(std.Json, Eq, Show)
+pub struct Answer { choice: str, item: Option<i64> }
+
+@derive(std.Json, Eq, Show)
+pub struct Again { choice: Option<str> }
+
+/// Empties the trash of what was deleted until then, in milliseconds since 1970.
+@derive(std.Json, Eq, Show)
+pub struct Until { until: i64 }
+
+@derive(std.Json)
+struct Listed { transfers: Vec<files.transfers.Transfer> }
+
+/// `code` and `detail` are empty for a file that waits for an answer.
+@derive(std.Json)
+struct Problem {
+    item: i64, source: str, target: str, size: i64, modified: i64, there_size: i64, there_modified: i64, code: str, detail: str,
+}
+
+@derive(std.Json)
+struct Shown { transfer: files.transfers.Transfer, problems: Vec<Problem> }
+
+pub fn create(req: http.Request, input: NewTransfer) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let kind: files.transfers.Kind = match input.kind {
+        "copy" => .Copy,
+        "move" => .Move,
+        _ => return files.handlers.problem(422, "bad_kind", "The kind is copy or move"),
+    }
+    let choice = choice_of(input.choice ?? "fail") catch { e => return e.answer }
+    if input.paths.len() > MAX_PATHS { return files.handlers.problem(422, "too_many", "At most $MAX_PATHS at once") }
+    let me = files.handlers.permitted(req, .Write, input.target) catch { e => return e.answer }
+    let needed: files.permissions.Action = if kind is .Move { .Write } else { .Read }
+    for path in input.paths { if !files.permissions.may(me.role, needed, path) { return files.handlers.not_yours() } }
+    let made = files.services.Transfers.start(kind, input.paths, input.target, choice, me.username) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(202, made)
+}
+
+pub fn empty_trash(req: http.Request, input: Until) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let me = files.handlers.permitted(req, .Erase, "/") catch { e => return e.answer }
+    let made = files.services.Transfers.empty_trash(input.until, me.username) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(202, made)
+}
+
+pub fn index(req: http.Request) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let _me = files.handlers.permitted(req, .Read, "/") catch { e => return e.answer }
+    let transfers = files.services.Transfers.list() catch { e => return files.handlers.of_path(e) }
+    http.Response.json(200, Listed { transfers }).with_header("Cache-Control", "no-store")
+}
+
+pub fn show(req: http.Request, id: i64) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let _me = files.handlers.permitted(req, .Read, "/") catch { e => return e.answer }
+    shown(id)
+}
+
+pub fn answer(req: http.Request, id: i64, input: Answer) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let _me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    let choice = choice_of(input.choice) catch { e => return e.answer }
+    if choice is .Ask || choice is .Fail { return files.handlers.problem(422, "bad_choice", "The choice is skip, keep_both or replace") }
+    files.services.Transfers.answer(id, input.item, choice) catch { e => return files.handlers.of_path(e) }
+    shown(id)
+}
+
+pub fn cancel(req: http.Request, id: i64) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let _me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    files.services.Transfers.cancel(id) catch { e => return files.handlers.of_path(e) }
+    shown(id)
+}
+
+pub fn retry(req: http.Request, id: i64, input: Again) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    let choice = choice_of(input.choice ?? "fail") catch { e => return e.answer }
+    let old = files.services.Transfers.show(id) catch { e => return files.handlers.of_path(e) }
+    if old.kind == "erase" && !files.permissions.may(me.role, .Erase, "/") { return files.handlers.not_yours() }
+    files.services.Transfers.retry(id, choice) catch { e => return files.handlers.of_path(e) }
+    shown(id)
+}
+
+/// Forgets those that ended.
+pub fn clear(req: http.Request) -> http.Response needs { files.services.Transfers, files.services.Accounts } {
+    let _me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    files.services.Transfers.clear()
+    index(req)
+}
+
+fn shown(id: i64) -> http.Response needs { files.services.Transfers } {
+    let transfer = files.services.Transfers.show(id) catch { e => return files.handlers.of_path(e) }
+    let items = files.services.Transfers.problems(id, MAX_PROBLEMS) catch { e => return files.handlers.of_path(e) }
+    let problems: Vec<Problem> = []
+    for item in items {
+        let code = ""
+        let detail = ""
+        if !item.error.is_empty() {
+            let (_status, its_code, its_detail) = files.handlers.describe(files.transfers.error_of(item.error))
+            code = its_code
+            detail = its_detail
+        }
+        problems.push(Problem {
+            item: item.seq, source: item.source.clone(), target: item.target.clone(), size: item.size, modified: item.modified,
+            there_size: item.there_size, there_modified: item.there_modified, code, detail,
+        })
+    }
+    http.Response.json(200, Shown { transfer, problems }).with_header("Cache-Control", "no-store")
+}
+
+fn choice_of(word: str) -> files.transfers.Choice fails { files.handlers.Refused } {
+    match word {
+        "ask" => .Ask,
+        "skip" => .Skip,
+        "keep_both" => .KeepBoth,
+        "replace" => .Replace,
+        "fail" => .Fail,
+        _ => fail files.handlers.Refused { answer: files.handlers.problem(422, "bad_choice", "The choice is ask, skip, keep_both, replace or fail") },
+    }
+}

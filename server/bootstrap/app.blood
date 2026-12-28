@@ -3,6 +3,8 @@ namespace files.bootstrap
 /// How many requests can wait for the disk at once, and how many more can wait for their turn.
 const WORKERS: u64 = 8
 const WAITING: u64 = 64
+/// How many transfers run at once. More would only make the disk slower.
+const TRANSFERS: u64 = 2
 
 /// The routes and the handlers that answer them. `main` adds the services they use.
 pub bundle App = { files.routes.Gate, files.routes.Web.Http.App, WebHandlers, ApiHandlers }
@@ -23,7 +25,7 @@ pub layer WebHandlers: files.routes.Web
 }
 
 /// Sends each API route to its handler.
-pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status, files.services.Trash } {
+pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status, files.services.Transfers, files.services.Trash } {
     fn status(req: http.Request) -> http.Response { files.handlers.api.status.show(req) }
     fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
         files.handlers.api.folders.show(req, path, sort, order, offset, limit)
@@ -35,13 +37,21 @@ pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.s
     fn put_in_trash(req: http.Request, input: files.handlers.api.trash.Paths) -> http.Response { files.handlers.api.trash.put(req, input) }
     fn trash(req: http.Request, offset: Option<u64>, limit: Option<u64>) -> http.Response { files.handlers.api.trash.show(req, offset, limit) }
     fn restore(req: http.Request, input: files.handlers.api.trash.Ids) -> http.Response { files.handlers.api.trash.restore(req, input) }
+    fn empty_trash(req: http.Request, input: files.handlers.api.transfers.Until) -> http.Response { files.handlers.api.transfers.empty_trash(req, input) }
+    fn start_transfer(req: http.Request, input: files.handlers.api.transfers.NewTransfer) -> http.Response { files.handlers.api.transfers.create(req, input) }
+    fn transfers(req: http.Request) -> http.Response { files.handlers.api.transfers.index(req) }
+    fn transfer(req: http.Request, id: i64) -> http.Response { files.handlers.api.transfers.show(req, id) }
+    fn answer_transfer(req: http.Request, id: i64, input: files.handlers.api.transfers.Answer) -> http.Response { files.handlers.api.transfers.answer(req, id, input) }
+    fn cancel_transfer(req: http.Request, id: i64) -> http.Response { files.handlers.api.transfers.cancel(req, id) }
+    fn retry_transfer(req: http.Request, id: i64, input: files.handlers.api.transfers.Again) -> http.Response { files.handlers.api.transfers.retry(req, id, input) }
+    fn clear_transfers(req: http.Request) -> http.Response { files.handlers.api.transfers.clear(req) }
 }
 
 /// Answers the `.Worker` routes on the pool, with the same app as the others.
 pub layer OnWorkers: http.WorkerHandler
     needs {
         files.services.Accounts, files.services.CookieRules, files.services.Files, files.services.Status,
-        files.services.Trash, files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
+        files.services.Transfers, files.services.Trash, files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
     } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         provide { App } { .Reply(http.App.handle(mut req)) }
@@ -58,9 +68,10 @@ pub fn frontend(settings: files.settings.Settings) -> files.inertia.Frontend
 /// Serves until Ctrl-C or `SIGTERM`.
 pub fn run(settings: files.settings.Settings)
     needs {
-        http.App, http.WorkerHandler, files.database.Database, sql.Db, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
+        http.App, http.WorkerHandler, files.database.Database, files.transfers.Queue, sql.Db, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
     }
-    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, sql.Error } {
+    files.transfers.resume()?
     let count = std.num.min(WORKERS, http.WorkerPool.max_workers())
     let pool = http.WorkerPool.new(http.WorkerConfig {
         offload: http.OffloadOptions { max_in_flight: count + WAITING }, workers: count, max_response_bytes: 4_194_304,
@@ -77,10 +88,23 @@ pub fn run(settings: files.settings.Settings)
             let database = fork { files.database.serve() }
             defer std.tasks.Task.join_ok<()>(move database)
             defer files.database.Database.close()
+            let transfers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0u64..TRANSFERS { transfers.push_linear(fork { work(settings.root) }) }
+            defer join_all(move transfers)
+            defer files.transfers.Queue.close()
             let workers = fork { pool.run() }
             defer std.tasks.Task.join_ok<()>(move workers)
             defer pool.close()
             http.BoundServer.run_on_signals(move server, signals)?
         }
     }
+}
+
+/// Does the transfers, through the one connection to the database.
+fn work(root: str) needs { files.database.Database, files.transfers.Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    provide { files.database.Shared } { files.transfers.work(root) }
+}
+
+fn join_all(move tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
 }
