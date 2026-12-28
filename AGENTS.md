@@ -37,7 +37,8 @@ Rules:
 Svelte 5, Inertia and TypeScript. In `web/src/`:
 
 - `pages/`: one component per page, named by the handlers (`Desktop/Index`)
-- `desktop/`: the windows, the top bar, what is copied or dragged, and `apps.ts`, the list of apps. A new app is an entry there
+- `desktop/`: the windows, the top bar with the transfers, what is copied or dragged, and `apps.ts`, the list of apps. A new app is
+  an entry there
 - `apps/`: a folder for each app
 - `lib/`: helpers, `changes.ts`, which tells the other windows what changed, and `types.ts`, which mirrors what the API answers
 - `design-system/`: the theme, synced. Never edit it here: change it in the design system and sync it

@@ -21,8 +21,8 @@ class Transfers {
   /** The one that people are asked about now. */
   asking = $state<number>();
   active = $derived(this.all.filter(isActive));
-  /** Opens the window with the transfers. */
-  show = () => {};
+  /** Whether the list is open, under its button in the top bar. */
+  isShown = $state(false);
 
   /** Started here, and not asked about yet. */
   #mine = new Set<number>();
@@ -63,9 +63,9 @@ class Transfers {
     return secondsLeft(transfer, this.#samples.get(transfer.id) ?? []);
   }
 
-  /** The notice stays until the window has the focus, or it would give it back to the window from before. */
+  /** The notice stays until the list has the focus, or it would give it back to what had it before. */
   async #showNow(): Promise<void> {
-    this.show();
+    this.isShown = true;
     await tick();
   }
 

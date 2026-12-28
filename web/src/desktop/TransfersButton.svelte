@@ -1,24 +1,31 @@
 <script lang="ts">
-  import { Copy, FolderInput, Trash2 } from "@lucide/svelte";
+  import { ArrowLeftRight, Copy, FolderInput, Trash2 } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
+  import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/svelte/popover";
   import { Progress, ProgressIndicator, ProgressTrack } from "@ui-sdk/svelte/progress";
   import { untrack } from "svelte";
-  import type { AppProps } from "../../desktop/apps";
-  import { failed } from "../../desktop/notices";
-  import { transfers } from "../../desktop/transfers.svelte";
-  import { cancelTransfer, clearTransfers, getTransfer, retryTransfer } from "../../lib/api";
-  import { detailOf, fractionOf, isActive, titleOf } from "../../lib/transfers";
-  import type { Problem, Transfer } from "../../lib/types";
-  import { nameOf } from "../files/history";
-
-  let { setTitle }: AppProps = $props();
+  import { nameOf } from "../apps/files/history";
+  import { cancelTransfer, clearTransfers, getTransfer, retryTransfer } from "../lib/api";
+  import { detailOf, fractionOf, isActive, titleOf } from "../lib/transfers";
+  import type { Problem, Transfer } from "../lib/types";
+  import { failed } from "./notices";
+  import { transfers } from "./transfers.svelte";
 
   const ended = $derived(transfers.all.filter((transfer) => !isActive(transfer)));
   /** What went wrong, of the one that is open. */
   let opened = $state.raw<{ id: number; problems: Problem[] }>();
 
-  $effect(() => untrack(() => setTitle("Transfers")));
-  $effect(() => untrack(() => transfers.watch()));
+  // Somebody else can start one while it is open.
+  $effect(() => (transfers.isShown ? untrack(() => transfers.watch()) : undefined));
+
+  let header = $state<HTMLElement>();
+
+  // A button that was pressed can be gone or disabled now. Without the focus the list would close.
+  $effect(() => {
+    void transfers.all;
+    const focused = document.activeElement;
+    if (header && (focused === document.body || focused?.matches(":disabled"))) header.closest<HTMLElement>("[data-slot=popover-content]")?.focus();
+  });
 
   /** The list says what became of it, also when it was too late. */
   async function act(title: string, action: () => Promise<void>) {
@@ -36,6 +43,12 @@
     void act("Not tried again", () => retryTransfer(id));
   }
 
+  /** The question comes instead of the list, and not above it. */
+  function answer({ id }: Transfer) {
+    transfers.isShown = false;
+    transfers.asking = id;
+  }
+
   async function toggle({ id }: Transfer) {
     if (opened?.id === id) return void (opened = undefined);
     await act("The files couldn't be loaded", async () => {
@@ -51,16 +64,25 @@
   <span class={["detail", { wrong: transfer.status === "failed" }]}>{detailOf(transfer, transfers.secondsLeft(transfer))}</span>
 {/snippet}
 
-<div class="transfers">
+<Popover bind:open={transfers.isShown}>
+<PopoverTrigger data-variant="ghost" class="transfers-button" aria-label={transfers.active.length > 0 ? `Transfers, ${transfers.active.length} active` : "Transfers"} title="Transfers">
+  <ArrowLeftRight aria-hidden="true" />
+  {#if transfers.active.length > 0}<span class="count" aria-hidden="true">{transfers.active.length}</span>{/if}
+</PopoverTrigger>
+<PopoverContent align="end" sideOffset={6} class="transfers">
+  <header bind:this={header}>
+    <PopoverTitle>Transfers</PopoverTitle>
+    {#if ended.length > 0}<Button data-variant="ghost" onclick={() => act("Not cleared", clearTransfers)}>Clear finished</Button>{/if}
+  </header>
   {#if transfers.status === "failed"}
-    <div class="message" tabindex="-1" data-window-focus>
+    <div class="message">
       <p>The server doesn't answer</p>
       <Button onclick={() => transfers.look()}>Try again</Button>
     </div>
   {:else if transfers.status === "ready" && transfers.all.length === 0}
-    <div class="message" tabindex="-1" data-window-focus><p>No transfers</p></div>
+    <div class="message"><p>No transfers</p></div>
   {:else}
-    <ul tabindex="-1" data-window-focus>
+    <ul class="list">
       {#each transfers.all as transfer (transfer.id)}
         <li>
           {#if transfer.status === "failed"}
@@ -69,7 +91,7 @@
             <div class="texts">{@render texts(transfer)}</div>
           {/if}
           {#if transfer.status === "asking"}
-            <Button onclick={() => (transfers.asking = transfer.id)}>Answer</Button>
+            <Button onclick={() => answer(transfer)}>Answer</Button>
           {:else if transfer.status === "failed"}
             <Button onclick={() => again(transfer)}>Try again</Button>
           {/if}
@@ -94,24 +116,54 @@
       {/each}
     </ul>
   {/if}
-  {#if ended.length > 0}
-    <footer><Button data-variant="ghost" onclick={() => act("Not cleared", clearTransfers)}>Clear finished</Button></footer>
-  {/if}
-</div>
+</PopoverContent>
+</Popover>
 
 <style>
-  .transfers {
+  :global([data-slot="popover-trigger"].transfers-button) {
+    position: relative;
+    width: var(--size);
+    padding: 0;
+  }
+  .count {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    min-width: 16px;
+    height: 16px;
+    padding-inline: 4px;
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--surface-1);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+  }
+  :global([data-slot="popover-content"].transfers) {
+    gap: 0;
+    width: 400px;
+    max-width: calc(100vw - 2 * var(--space-2));
+    max-height: min(480px, var(--available-height));
+    padding: 0;
+    overflow: hidden;
+  }
+  header {
     display: flex;
-    flex-direction: column;
-    height: 100%;
-    container: transfers / inline-size;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    padding-inline: var(--space-4) var(--space-2);
+  }
+  header > :global(button) {
+    height: var(--size-sm);
   }
   ul {
     margin: 0;
     padding: 0;
     list-style: none;
   }
-  .transfers > ul {
+  .list {
     flex: 1;
     min-height: 0;
     padding: 0 var(--space-2) var(--space-2);
@@ -120,14 +172,14 @@
     scrollbar-color: var(--line) transparent;
     scrollbar-width: thin;
   }
-  .transfers > ul > li {
+  .list > li {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
     padding: var(--space-2);
   }
-  .transfers > ul > li + li {
+  .list > li + li {
     border-top: 1px solid var(--line-faint);
   }
   .texts {
@@ -198,17 +250,7 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-4);
+    padding: var(--space-6);
     color: var(--muted);
-    outline: none;
-  }
-  footer {
-    display: flex;
-    flex: none;
-    justify-content: flex-end;
-    padding: var(--space-1) var(--space-2);
-    border-top: 1px solid var(--line-faint);
-  }
-  footer > :global(button) {
-    height: var(--size-sm);
   }
 </style>

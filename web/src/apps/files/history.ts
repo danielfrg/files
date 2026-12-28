@@ -4,7 +4,7 @@ import type { Sort } from "../../lib/types";
 export type History = { paths: string[]; index: number };
 
 /** What a window remembers. */
-export type View = { history: History; sort: Sort; descending: boolean; view: "list" | "grid" };
+export type View = { history: History; sort: Sort; descending: boolean; view: "list" | "grid" | "columns" };
 
 const MOST = 100;
 
@@ -69,6 +69,18 @@ export function parts(path: string): { name: string; path: string }[] {
   return ["/", ...names.map((_, i) => `/${names.slice(0, i + 1).join("/")}`)].map((path) => ({ name: nameOf(path), path }));
 }
 
+/** The folders with a column of their own. `chosen` is a folder in the last one, which shows what is in it. */
+export function trail(path: string, chosen?: string): string[] {
+  const folders = parts(path).map((part) => part.path);
+  return chosen ? [...folders, join(path, chosen)] : folders;
+}
+
+/** What leads from `folder` to `path`. Empty when nothing does. */
+export function nextOn(folder: string, path: string): string {
+  if (folder === path || !isIn(path, folder)) return "";
+  return path.slice(folder === "/" ? 1 : folder.length + 1).split("/")[0] ?? "";
+}
+
 /** `data` if it is a view, or a new one: it comes from what the browser saved. */
 export function asView(data: unknown): View {
   const view = data as View | null | undefined;
@@ -78,6 +90,6 @@ export function asView(data: unknown): View {
     paths.every((path) => typeof path === "string") &&
     paths[view?.history.index ?? -1] !== undefined &&
     ["name", "size", "modified", "kind"].includes(view?.sort ?? "") &&
-    ["list", "grid"].includes(view?.view ?? "");
+    ["list", "grid", "columns"].includes(view?.view ?? "");
   return isView ? (view as View) : start("/");
 }

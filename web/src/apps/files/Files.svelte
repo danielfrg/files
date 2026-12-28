@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Scissors, Trash2 } from "@lucide/svelte";
+  import { ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Columns3, Copy, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Scissors, Trash2 } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
   import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/svelte/menu";
   import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
@@ -16,11 +16,11 @@
   import { fileColumns } from "./columns";
   import { Folder } from "./folder.svelte";
   import FolderTree from "./FolderTree.svelte";
-  import { asView, back, current, forward, type History, isIn, isName, join, nameOf, parent, replace, visit } from "./history";
+  import { asView, back, current, forward, type History, isIn, isName, join, nameOf, nextOn, parent, replace, trail, visit } from "./history";
   import Items from "./Items.svelte";
   import MenuArea from "./MenuArea.svelte";
   import PathBar from "./PathBar.svelte";
-  import { choose, clear, follow, forMenu, none } from "./selection";
+  import { choose, clear, follow, forMenu, none, type Selection } from "./selection";
   import { clipboardKey, COPY_KEY, CUT_KEY, isFromPointer, isTrashKey, PASTE_KEY, RENAME_KEY, TRASH_KEY } from "./menu";
 
   let { data, active, update, setTitle }: AppProps = $props();
@@ -29,10 +29,16 @@
   const path = $derived(current(view.history));
   const sort = $derived(view.sort);
   const descending = $derived(view.descending);
-  const folder = new Folder();
+  /** The one that is open. The columns next to it only show the way. */
+  let folder = $state.raw(new Folder());
+  let columns = $state.raw<{ path: string; folder: Folder }[]>([]);
+  /** All that are shown, by path. */
+  const folders = new Map<string, Folder>();
+  /** How those in `folders` are sorted. */
+  let sorted = "";
   let selection = $state.raw(none);
   let tree = $state<FolderTree>();
-  let items = $state<Items<Entry>>();
+  const lists = $state<Record<string, Items<Entry> | undefined>>({});
   /** What gets a name: a new folder, or the entry that has this name now. */
   let naming = $state.raw<{ isNew: boolean; name: string }>();
   const draft: Entry = { name: "", kind: "folder", size: 0, modified: 0, openable: true };
@@ -40,43 +46,92 @@
   const chosen = $derived([...selection.chosen].map((index) => folder.entries[index]));
   const only = $derived(chosen.length === 1 ? chosen[0] : undefined);
   /** Something is dragged over the empty folder. */
-  let isDropTarget = $state(false);
+  let emptyTarget = $state<string>();
   /** The folder that was open before. */
   let last = "";
   /** What to choose when the entries are there. */
   let wanted = "";
+  /** What to choose at once in the folder that is opened next. */
+  let arriving: Selection | undefined;
+  /** Whether to choose the first entry there. */
+  let wantsFirst = false;
+  /** The entries that `selection` is about. */
+  let known: (Entry | undefined)[] = [];
+
+  /** The folder at `at`, which is loaded when it isn't shown yet. */
+  function folderAt(at: string): Folder {
+    const shown = folders.get(at);
+    if (shown) return shown;
+    const next = new Folder();
+    next.open(at, sort, descending);
+    folders.set(at, next);
+    return next;
+  }
+
+  function closeFolders(stays: string[] = []) {
+    for (const [at, one] of folders) {
+      if (stays.includes(at)) continue;
+      one.close();
+      folders.delete(at);
+    }
+  }
 
   $effect(() => {
-    folder.open(path, sort, descending);
+    void [path, sort, descending];
     untrack(() => {
-      selection = none;
+      const by = `${sort} ${descending}`;
+      if (sorted !== by) closeFolders();
+      sorted = by;
+      folder = folderAt(path);
+      known = folder.entries;
       naming = undefined;
-      wanted = last !== path && parent(last) === path ? nameOf(last) : "";
+      wanted = arriving ? "" : nextOn(path, last);
+      selection = arriving ?? none;
+      arriving = undefined;
       last = path;
       setTitle(nameOf(path));
     });
   });
-  /** The entries that `selection` is about. */
-  let known = folder.entries;
+  // After the one above, so that what is chosen is in the folder that is open.
+  $effect(() => {
+    void [sort, descending];
+    const inside = only?.kind === "folder" && only.openable ? only.name : undefined;
+    const shown = view.view === "columns" ? trail(path, inside) : [path];
+    untrack(() => {
+      closeFolders(shown);
+      if (shown.join("\n") === columns.map((column) => column.path).join("\n") && columns.every((column) => folders.get(column.path) === column.folder)) return;
+      columns = shown.map((at) => ({ path: at, folder: folderAt(at) }));
+    });
+  });
   $effect(() => {
     const { entries, status } = folder;
     untrack(() => {
       // Going up chooses the folder one comes from, and what was just made or got a new name stays chosen.
       const index = wanted && status === "ready" ? entries.findIndex((entry) => entry?.name === wanted) : -1;
-      if (status === "ready") wanted = "";
-      selection = index >= 0 ? choose(none, index) : follow(selection, known, entries);
+      const isFirst = wantsFirst && status === "ready" && entries.length > 0;
+      if (status !== "loading") [wanted, wantsFirst] = ["", false];
+      selection = index >= 0 || isFirst ? choose(none, Math.max(0, index)) : follow(selection, known, entries);
       known = entries;
     });
   });
   $effect(() => listen(change));
-  onDestroy(() => folder.close());
+  onDestroy(() => closeFolders());
 
   let root: HTMLElement;
+  let panes: HTMLElement;
+
+  // The end is what one looks at.
+  $effect(() => {
+    void columns;
+    panes.scrollLeft = panes.scrollWidth;
+  });
 
   /** What had the keyboard can be gone, like the list when a folder is empty. Then the contents get it. */
   async function keepKeyboard() {
     await tick();
-    if (!active || document.activeElement !== document.body) return;
+    // It moves on with the open column.
+    const isBehind = document.activeElement?.closest("[data-pane]") && panes.contains(document.activeElement) && !document.activeElement.closest("[data-window-focus], input");
+    if (!active || (document.activeElement !== document.body && !isBehind)) return;
     root.querySelector<HTMLElement>("[data-window-focus]")?.focus({ preventScroll: true });
   }
 
@@ -100,8 +155,15 @@
     update({ ...view, history });
   }
 
-  function open(entry: Entry) {
-    if (entry.kind === "folder" && entry.openable) go(visit(view.history, join(path, entry.name)));
+  function open(entry: Entry, at = path) {
+    if (entry.kind === "folder" && entry.openable) go(visit(view.history, join(at, entry.name)));
+  }
+
+  /** Goes to another column, where `next` is chosen, or else what leads to the column from before. */
+  function enter(at: string, next?: Selection) {
+    if (at === path) return;
+    arriving = next;
+    go(visit(view.history, at));
   }
 
   function sortBy(by: Sort) {
@@ -111,7 +173,7 @@
   }
 
   function refresh() {
-    folder.refresh();
+    for (const one of folders.values()) one.refresh();
     tree?.refresh();
   }
 
@@ -123,7 +185,9 @@
       if (current(history) !== path) last = "";
       update({ ...view, history });
     }
-    if (what.folders.includes(path) || what.paths?.some((one) => isIn(path, one))) folder.refresh();
+    for (const [at, one] of folders) {
+      if (what.folders.includes(at) || what.paths?.some((gone) => isIn(at, gone))) one.refresh();
+    }
     tree?.change(what);
   }
 
@@ -167,7 +231,8 @@
   async function trash() {
     if (selection.chosen.size === 0) return;
     const place = path;
-    const taking = folder.take([...selection.chosen]);
+    const from = folder;
+    const taking = from.take([...selection.chosen]);
     selection = clear(selection);
     try {
       const outcome = await moveToTrash((await taking).map((entry) => join(place, entry.name)));
@@ -175,7 +240,7 @@
       trashed(outcome);
     } catch (error) {
       failed("Nothing moved to the trash", error);
-      folder.refresh();
+      from.refresh();
     }
   }
 
@@ -204,13 +269,12 @@
     }
   }
 
-  /** All that is chosen. What wasn't loaded yet is asked for in the meantime. */
-  function drag(event: DragEvent) {
-    const place = path;
+  /** What wasn't loaded yet is asked for in the meantime. */
+  function drag(event: DragEvent, place: string, from: Folder, indexes: number[]) {
     const paths = (entries: Entry[]) => entries.map((entry) => join(place, entry.name));
-    const known = [...selection.chosen].flatMap((index) => folder.entries[index] ?? []);
-    const label = selection.chosen.size === 1 ? (known[0]?.name ?? "") : formatCount(selection.chosen.size);
-    startDrag(event, { folder: place, paths: paths(known) }, folder.take([...selection.chosen]).then(paths), label);
+    const known = indexes.flatMap((index) => from.entries[index] ?? []);
+    const label = indexes.length === 1 ? (known[0]?.name ?? "") : formatCount(indexes.length);
+    startDrag(event, { folder: place, paths: paths(known) }, from.take(indexes).then(paths), label);
   }
 
   function act(value: string) {
@@ -221,12 +285,16 @@
     else if (value === "paste") void paste();
     else if (value === "trash") void trash();
     else if (value === "new-folder") startFolder();
-    else if (value === "refresh") refresh();
   }
 
   /** The menu is for what is under the pointer. From the keyboard, for what is chosen. */
   function aim(event: Event | undefined) {
-    if (isFromPointer(event) && items) selection = forMenu(selection, items.pressedAt());
+    if (!isFromPointer(event)) return;
+    const target = event?.target as Element;
+    const at = target.closest<HTMLElement>("[data-pane]")?.dataset.pane ?? path;
+    const index = target.closest("[role=listbox]") ? lists[at]?.pressedAt() : undefined;
+    if (at === path) selection = forMenu(selection, index);
+    else enter(at, forMenu(none, index));
   }
 
   /** To the closest folder that is still there. */
@@ -264,6 +332,15 @@
       else if (!event.repeat) void trash();
       return;
     }
+    const isPlain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    if (view.view === "columns" && isPlain && (event.key === "ArrowLeft" || event.key === "ArrowRight") && (event.target as Element).closest("[data-window-focus]")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "ArrowLeft") return go(visit(view.history, parent(path)));
+      if (only?.kind !== "folder" || !only.openable) return;
+      wantsFirst = true;
+      return open(only);
+    }
     const isUp = (event.key === "Backspace" && !event.metaKey) || (event.key === "ArrowUp" && (event.altKey || event.metaKey));
     if (isUp) go(visit(view.history, parent(path)));
     else if (event.altKey && event.key === "ArrowLeft") go(back(view.history));
@@ -284,7 +361,68 @@
 {#snippet forFolder()}
   <MenuItem value="new-folder" disabled={folder.status !== "ready"}><FolderPlus aria-hidden="true" />New folder</MenuItem>
   <MenuItem value="paste" shortcut={PASTE_KEY} disabled={!clipboard.held || folder.status !== "ready"}><ClipboardPaste aria-hidden="true" />Paste</MenuItem>
-  <MenuItem value="refresh"><RefreshCw aria-hidden="true" />Refresh</MenuItem>
+{/snippet}
+
+{#snippet pane(at: string, shown: Folder)}
+  {const isMain = $derived(at === path)}
+  {const onWay = $derived(shown.entries.findIndex((entry) => entry?.name === nextOn(at, path)))}
+  {#if shown.problem && shown.status === "failed"}
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+    <div class="message" tabindex="-1" data-window-focus={isMain ? "" : undefined} onclick={() => enter(at)}>
+      {#if shown.problem.code === "not_allowed"}
+        <p>You can't open this folder</p>
+      {:else if shown.problem.code === "not_found" && at !== "/"}
+        <p>This folder isn't there any more</p>
+        {#if isMain}<Button onclick={leave}>Open the folder above</Button>{/if}
+      {:else}
+        <p>{shown.problem.message}</p>
+        <Button onclick={refresh}>Try again</Button>
+      {/if}
+    </div>
+  {:else if shown.status === "ready" && shown.entries.length === 0 && !(isMain && naming?.isNew)}
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+    <div
+      class={["message", { target: emptyTarget === at }]}
+      tabindex="-1"
+      data-window-focus={isMain ? "" : undefined}
+      onclick={() => enter(at)}
+      ondragover={(event) => (emptyTarget = dragOver(event, at) ? at : undefined)}
+      ondragleave={() => (emptyTarget = undefined)}
+      ondrop={(event) => {
+        emptyTarget = undefined;
+        void drop(event, at);
+      }}
+    >
+      <p>This folder is empty</p>
+    </div>
+  {:else}
+    <Items
+      bind:this={lists[at]}
+      place={`${sort} ${descending} ${at}`}
+      entries={shown.entries}
+      draft={isMain && naming?.isNew ? draft : undefined}
+      columns={fileColumns}
+      isLoading={shown.status === "loading"}
+      view={view.view}
+      label={view.view === "columns" ? nameOf(at) : undefined}
+      {isMain}
+      {sort}
+      {descending}
+      selection={isMain ? selection : onWay >= 0 ? choose(none, onWay) : none}
+      active={active && isMain}
+      onselect={(next) => (at === path ? (selection = next) : enter(at, next))}
+      onopen={(entry) => open(entry, at)}
+      onsort={sortBy}
+      isFaded={(entry) => clipboard.hasCut(join(at, entry.name))}
+      ondrag={(event, indexes) => drag(event, at, shown, indexes)}
+      ondragto={(event, entry) => dragOver(event, entry ? join(at, entry.name) : at)}
+      ondropto={(event, entry) => void drop(event, entry ? join(at, entry.name) : at)}
+      onshow={(first, last) => shown.need(first, last)}
+      naming={isMain ? namingAt : -1}
+      onname={saveName}
+      oncancelname={stopNaming}
+    />
+  {/if}
 {/snippet}
 
 <Menu
@@ -317,68 +455,25 @@
     <PathBar {path} onvisit={(to) => go(visit(view.history, to))} onclose={keepKeyboard} />
     <Button data-variant="ghost" aria-label="Refresh" title="Refresh" onclick={refresh}><RefreshCw aria-hidden="true" /></Button>
     <MenuTrigger data-variant="ghost" aria-label="Actions" title="Actions" payload="all"><Ellipsis aria-hidden="true" /></MenuTrigger>
-    <SegmentedControl aria-label="View" value={view.view} onValueChange={(value) => update({ ...view, view: value === "grid" ? "grid" : "list" })}>
+    <SegmentedControl aria-label="View" value={view.view} onValueChange={(value) => update({ ...view, view: value === "grid" || value === "columns" ? value : "list" })}>
       <SegmentedControlIndicator />
       <SegmentedControlItem value="list" aria-label="List" title="List"><List aria-hidden="true" /></SegmentedControlItem>
       <SegmentedControlItem value="grid" aria-label="Grid" title="Grid"><LayoutGrid aria-hidden="true" /></SegmentedControlItem>
+      <SegmentedControlItem value="columns" aria-label="Columns" title="Columns"><Columns3 aria-hidden="true" /></SegmentedControlItem>
     </SegmentedControl>
   </div>
   <div class="body">
-    <div class="tree"><FolderTree bind:this={tree} {path} onvisit={(to) => go(visit(view.history, to))} ondragto={dragOver} ondropto={drop} /></div>
+    <!-- The columns show the same folders. -->
+    {#if view.view !== "columns"}
+      <div class="tree"><FolderTree bind:this={tree} {path} onvisit={(to) => go(visit(view.history, to))} ondragto={dragOver} ondropto={drop} /></div>
+    {/if}
     <MenuArea oncontextmenu={aim} disabled={folder.status === "failed"}>
-      {#if folder.problem && folder.status === "failed"}
-        <div class="message" tabindex="-1" data-window-focus>
-          {#if folder.problem.code === "not_allowed"}
-            <p>You can't open this folder</p>
-          {:else if folder.problem.code === "not_found" && path !== "/"}
-            <p>This folder isn't there any more</p>
-            <Button onclick={leave}>Open the folder above</Button>
-          {:else}
-            <p>{folder.problem.message}</p>
-            <Button onclick={refresh}>Try again</Button>
-          {/if}
-        </div>
-      {:else if folder.status === "ready" && folder.entries.length === 0 && !naming?.isNew}
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class={["message", { target: isDropTarget }]}
-          tabindex="-1"
-          data-window-focus
-          ondragover={(event) => (isDropTarget = dragOver(event, path))}
-          ondragleave={() => (isDropTarget = false)}
-          ondrop={(event) => {
-            isDropTarget = false;
-            void drop(event, path);
-          }}
-        >
-          <p>This folder is empty</p>
-        </div>
-      {:else}
-        <Items
-          bind:this={items}
-          place={`${sort} ${descending} ${path}`}
-          entries={folder.entries}
-          draft={naming?.isNew ? draft : undefined}
-          columns={fileColumns}
-          isLoading={folder.status === "loading"}
-          view={view.view}
-          {sort}
-          {descending}
-          {selection}
-          {active}
-          onselect={(next) => (selection = next)}
-          onopen={open}
-          onsort={sortBy}
-          isFaded={(entry) => clipboard.hasCut(join(path, entry.name))}
-          ondrag={drag}
-          ondragto={(event, entry) => dragOver(event, entry ? join(path, entry.name) : path)}
-          ondropto={(event, entry) => void drop(event, entry ? join(path, entry.name) : path)}
-          onshow={(first, last) => folder.need(first, last)}
-          naming={namingAt}
-          onname={saveName}
-          oncancelname={stopNaming}
-        />
-      {/if}
+      <div bind:this={panes} class={["panes", { narrow: view.view === "columns" }]}>
+        {#each columns as column (column.path)}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="pane" data-pane={column.path} ondragend={keepKeyboard}>{@render pane(column.path, column.folder)}</div>
+        {/each}
+      </div>
     </MenuArea>
   </div>
   <footer>
@@ -448,6 +543,25 @@
   }
   .tree :global([data-slot="tree-label"]) {
     height: 30px;
+  }
+  .panes {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-x: auto;
+    scrollbar-color: var(--line) transparent;
+    scrollbar-width: thin;
+  }
+  .pane {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .narrow > .pane {
+    flex: 0 0 240px;
+    border-inline-end: 1px solid var(--line-faint);
   }
   .message {
     display: flex;

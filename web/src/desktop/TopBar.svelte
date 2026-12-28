@@ -6,7 +6,7 @@
   import type { User } from "../lib/types";
   import { type App, appOf, apps } from "./apps";
   import { isDragging } from "./dragging";
-  import { transfers } from "./transfers.svelte";
+  import TransfersButton from "./TransfersButton.svelte";
   import type { AppWindow } from "./windows";
 
   type Props = {
@@ -38,9 +38,6 @@
   {#each apps as app (app.id)}
     <Button data-variant="ghost" class="app" aria-label={`New ${app.name} window`} title={`New ${app.name} window`} onclick={() => onopen(app)}>
       <app.icon />
-      {#if app.id === "transfers" && transfers.active.length > 0}
-        <span class="count" aria-label={`${transfers.active.length} active`}>{transfers.active.length}</span>
-      {/if}
     </Button>
   {/each}
   <nav aria-label="Windows">
@@ -60,6 +57,7 @@
       </button>
     {/each}
   </nav>
+  <TransfersButton />
   <ThemeToggle />
   <Menu onAction={onlogout}>
     <MenuTrigger data-variant="ghost">{user.username}</MenuTrigger>
@@ -83,23 +81,8 @@
     background: var(--surface-1);
   }
   header :global(.app) {
-    position: relative;
     width: var(--size);
     padding: 7px;
-  }
-  .count {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    min-width: 16px;
-    height: 16px;
-    padding-inline: 4px;
-    border-radius: 8px;
-    background: var(--ink);
-    color: var(--surface-1);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    line-height: 16px;
   }
   header :global(.app svg) {
     width: 100%;

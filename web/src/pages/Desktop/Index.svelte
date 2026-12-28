@@ -37,20 +37,7 @@
     windows = manager.open(windows, app, data, screen);
   }
 
-  /** The window of the app, if it has one already. */
-  function show(app: App) {
-    const window = windows.find((one) => one.app === app.id);
-    if (window) windows = manager.focus(windows, window.id);
-    else open(app);
-  }
-
-  $effect(() => {
-    transfers.show = () => {
-      const app = appOf("transfers");
-      if (app) show(app);
-    };
-    untrack(() => transfers.look());
-  });
+  $effect(() => untrack(() => transfers.look()));
 
   function choose(id: string) {
     windows = active?.id === id ? manager.minimize(windows, id) : manager.focus(windows, id);

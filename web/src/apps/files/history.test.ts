@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { asView, back, current, forward, isIn, isName, join, type History, nameOf, parent, parts, renamed, replace, start, visit } from "./history";
+import { asView, back, current, forward, isIn, isName, join, nameOf, nextOn, parent, parts, renamed, replace, start, trail, type History, visit } from "./history";
 
 const at = (...paths: string[]) => paths.reduce<History>((history, path) => visit(history, path), { paths: ["/"], index: 0 });
 
@@ -72,4 +72,24 @@ test("what is in a folder", () => {
 test("a name is one part of a path", () => {
   for (const name of ["", ".", "..", "a/b", "/"]) expect(isName(name)).toBe(false);
   for (const name of ["a", ".a", "...", "a b #1%?"]) expect(isName(name)).toBe(true);
+});
+
+test("the columns are the folders that lead to the open one, and what is chosen in it", () => {
+  expect(trail("/")).toEqual(["/"]);
+  expect(trail("/a/b")).toEqual(["/", "/a", "/a/b"]);
+  expect(trail("/a/b", "c")).toEqual(["/", "/a", "/a/b", "/a/b/c"]);
+  expect(trail("/", "a")).toEqual(["/", "/a"]);
+});
+
+test("the next one on the way is known by its name", () => {
+  expect(nextOn("/", "/a/b")).toBe("a");
+  expect(nextOn("/a", "/a/b/c")).toBe("b");
+  expect(nextOn("/a/b", "/a/b")).toBe("");
+  expect(nextOn("/a", "/ab/c")).toBe("");
+  expect(nextOn("/a/b", "/a")).toBe("");
+});
+
+test("a window with columns is remembered", () => {
+  const view = { ...start("/a"), view: "columns" as const };
+  expect(asView(JSON.parse(JSON.stringify(view)))).toEqual(view);
 });

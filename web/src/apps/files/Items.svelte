@@ -1,5 +1,5 @@
 <script lang="ts" generics="T extends Entry">
-  import { ArrowDown, ArrowUp } from "@lucide/svelte";
+  import { ArrowDown, ArrowUp, ChevronRight } from "@lucide/svelte";
   import { untrack } from "svelte";
   import { kindOf } from "../../lib/format";
   import type { Entry, Sort } from "../../lib/types";
@@ -14,7 +14,10 @@
     entries: (T | undefined)[];
     columns: Column<T>[];
     isLoading: boolean;
-    view: "list" | "grid";
+    view: "list" | "grid" | "columns";
+    label?: string;
+    /** Whether the keyboard goes here. Of the columns next to each other, only one is it. */
+    isMain?: boolean;
     sort?: Sort;
     descending?: boolean;
     selection: Selection;
@@ -31,8 +34,8 @@
     draft?: T;
     /** Drawn lighter: it is about to go somewhere else. */
     isFaded?: (entry: T) => boolean;
-    /** Nothing can be dragged without it. It is for all that is chosen. */
-    ondrag?: (event: DragEvent) => void;
+    /** Nothing can be dragged without it. */
+    ondrag?: (event: DragEvent, indexes: number[]) => void;
     /** Whether what is dragged can go to this entry, or to where all of them are. */
     ondragto?: (event: DragEvent, entry?: T) => boolean;
     ondropto?: (event: DragEvent, entry?: T) => void;
@@ -46,6 +49,8 @@
     columns,
     isLoading,
     view,
+    label = "Contents",
+    isMain = true,
     sort,
     descending = false,
     selection,
@@ -149,8 +154,10 @@
   function drag(event: DragEvent) {
     const index = indexOf(event);
     if (index === undefined || !ondrag) return;
-    if (!selection.chosen.has(index)) onselect(choose(none, index));
-    ondrag(event);
+    const isChosen = selection.chosen.has(index);
+    // Choosing would close the columns after this one, and they can be where it goes.
+    if (!isChosen && view !== "columns") onselect(choose(none, index));
+    ondrag(event, isChosen ? [...selection.chosen] : [index]);
   }
 
   function dragTo(event: DragEvent) {
@@ -214,14 +221,14 @@
   bind:this={list}
   bind:clientWidth={width}
   bind:clientHeight={height}
-  class={["items", view, { active, "with-from": hasFrom, target: dropAt === -1 }]}
+  class={["items", view === "columns" ? "names" : view, { active, "with-from": hasFrom, target: dropAt === -1 }]}
   role="listbox"
-  aria-label="Contents"
+  aria-label={label}
   aria-multiselectable="true"
   aria-busy={isLoading}
   aria-activedescendant={selection.cursor >= 0 ? `${id}-${selection.cursor}` : undefined}
-  tabindex="0"
-  data-window-focus
+  tabindex={isMain ? 0 : -1}
+  data-window-focus={isMain ? "" : undefined}
   onscroll={() => (scrolled = list.scrollTop)}
   onpointerdown={(event) => {
     pointer = event.pointerType;
@@ -289,6 +296,7 @@
   <span class="name" title={view === "grid" ? entry.name : undefined}><EntryIcon type={kind.type} />{#if (index < 0 || index === naming) && onname && oncancelname}
       <NameField name={entry.name} label={entry.name ? `New name for ${entry.name}` : "Name of the new folder"} onsave={onname} oncancel={oncancelname} />
     {:else}<span>{entry.name}</span>{/if}</span>
+  {#if view === "columns" && entry.kind === "folder" && index >= 0}<ChevronRight class="leads" aria-hidden="true" />{/if}
   {#if view === "list"}
     {#each columns as { id, text } (id)}
       <span class={id}>{text(entry)}</span>
@@ -413,6 +421,14 @@
   }
   .closed .name {
     color: var(--muted);
+  }
+  .names .item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--space-2);
+  }
+  .names :global(.leads) {
+    width: 14px;
+    height: 14px;
   }
   .grid .item {
     display: block;

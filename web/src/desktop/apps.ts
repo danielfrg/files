@@ -2,8 +2,6 @@ import type { Component } from "svelte";
 import Files from "../apps/files/Files.svelte";
 import FilesIcon from "../apps/files/FilesIcon.svelte";
 import { start } from "../apps/files/history";
-import Transfers from "../apps/transfers/Transfers.svelte";
-import TransfersIcon from "../apps/transfers/TransfersIcon.svelte";
 import Trash from "../apps/trash/Trash.svelte";
 import TrashIcon from "../apps/trash/TrashIcon.svelte";
 
@@ -30,7 +28,6 @@ export type App = {
 
 export const apps: App[] = [
   { id: "files", name: "Files", icon: FilesIcon, component: Files, size: { width: 920, height: 560 }, data: () => start("/") },
-  { id: "transfers", name: "Transfers", icon: TransfersIcon, component: Transfers, size: { width: 560, height: 380 }, data: () => null },
   { id: "trash", name: "Trash", icon: TrashIcon, component: Trash, size: { width: 760, height: 460 }, data: () => null },
 ];
 
