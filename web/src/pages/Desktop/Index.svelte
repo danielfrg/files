@@ -1,14 +1,18 @@
 <script lang="ts">
   import { Toast, ToastAction, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/svelte/toast";
   import { type App, appOf, apps } from "../../desktop/apps";
+  import Conflicts from "../../desktop/Conflicts.svelte";
   import Layout from "../../desktop/Layout.svelte";
   import { load, save } from "../../desktop/saved";
+  import { transfers } from "../../desktop/transfers.svelte";
   import TopBar from "../../desktop/TopBar.svelte";
   import Wallpaper from "../../desktop/Wallpaper.svelte";
   import Window, { type Drop } from "../../desktop/Window.svelte";
   import * as manager from "../../desktop/windows";
   import { logOut } from "../../lib/api";
   import type { User } from "../../lib/types";
+
+  import { untrack } from "svelte";
 
   let { user }: { user: User } = $props();
 
@@ -33,6 +37,21 @@
     windows = manager.open(windows, app, data, screen);
   }
 
+  /** The window of the app, if it has one already. */
+  function show(app: App) {
+    const window = windows.find((one) => one.app === app.id);
+    if (window) windows = manager.focus(windows, window.id);
+    else open(app);
+  }
+
+  $effect(() => {
+    transfers.show = () => {
+      const app = appOf("transfers");
+      if (app) show(app);
+    };
+    untrack(() => transfers.look());
+  });
+
   function choose(id: string) {
     windows = active?.id === id ? manager.minimize(windows, id) : manager.focus(windows, id);
   }
@@ -47,11 +66,12 @@
   }
 </script>
 
+<svelte:window onfocus={() => transfers.look()} />
 <svelte:head><title>Files</title></svelte:head>
 
 <Layout>
   <div class="desktop">
-    <TopBar {user} {windows} activeId={active?.id} onopen={open} onchoose={choose} onlogout={leave} />
+    <TopBar {user} {windows} activeId={active?.id} onopen={open} onchoose={choose} onraise={(id) => (windows = manager.focus(windows, id))} onlogout={leave} />
     <main bind:clientWidth={width} bind:clientHeight={height}>
       <Wallpaper />
       <ul>
@@ -95,6 +115,7 @@
       {/each}
     </main>
   </div>
+  <Conflicts />
   <ToastRegion>
     <Toast>
       <div data-slot="stack">
@@ -107,6 +128,21 @@
 </Layout>
 
 <style>
+  /* What is under the pointer while files are dragged. It is on the page only for a moment. */
+  :global(.drag-image) {
+    position: fixed;
+    top: -100px;
+    left: 0;
+    max-width: 260px;
+    padding: var(--space-1) var(--space-3);
+    overflow: hidden;
+    border-radius: var(--radius-control);
+    background: var(--ink);
+    color: var(--surface-1);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .desktop {
     display: flex;
     flex-direction: column;

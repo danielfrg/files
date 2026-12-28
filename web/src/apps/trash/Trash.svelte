@@ -1,11 +1,22 @@
 <script lang="ts">
-  import { RefreshCw, Undo2 } from "@lucide/svelte";
+  import { RefreshCw, Trash2, Undo2 } from "@lucide/svelte";
+  import {
+    AlertDialog,
+    AlertDialogBackdrop,
+    AlertDialogClose,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogTitle,
+    createConfirm,
+  } from "@ui-sdk/svelte/alert-dialog";
   import { Button } from "@ui-sdk/svelte/button";
+  import type { DialogContentState } from "@ui-sdk/svelte/dialog";
   import { Menu, MenuContent, MenuItem } from "@ui-sdk/svelte/menu";
   import { onDestroy, tick, untrack } from "svelte";
   import type { AppProps } from "../../desktop/apps";
   import { failed, putBack } from "../../desktop/notices";
-  import { type ListOptions, listTrash } from "../../lib/api";
+  import { emptyTrash, type ListOptions, listTrash } from "../../lib/api";
+  import { transfers } from "../../desktop/transfers.svelte";
   import { listen } from "../../lib/changes";
   import { formatCount } from "../../lib/format";
   import { trashColumns, type Trashed } from "../files/columns";
@@ -81,6 +92,21 @@
     }
   }
 
+  const confirm = createConfirm<{ count: number }>();
+
+  /** Deletes what is shown now. What comes to the trash later isn't meant. */
+  async function empty() {
+    const newest = trash.entries[0]?.modified;
+    if (newest === undefined || !(await confirm({ count: trash.entries.length }))) return;
+    selection = clear(selection);
+    try {
+      transfers.follow(await emptyTrash(newest));
+    } catch (error) {
+      failed("The trash wasn't emptied", error);
+      trash.refresh();
+    }
+  }
+
   /** The menu is for what is under the pointer. From the keyboard, for what is chosen. */
   function aim(event: Event | undefined) {
     if (isFromPointer(event) && items) selection = forMenu(selection, items.pressedAt());
@@ -99,6 +125,7 @@
   <div bind:this={root} class="trash">
     <div class="tools">
       <Button data-variant="ghost" disabled={selection.chosen.size === 0} onclick={restore}><Undo2 aria-hidden="true" />Restore</Button>
+      <Button data-variant="ghost" disabled={trash.entries.length === 0} onclick={empty}><Trash2 aria-hidden="true" />Empty trash</Button>
       <Button data-variant="ghost" class="refresh" aria-label="Refresh" title="Refresh" onclick={() => trash.refresh()}><RefreshCw aria-hidden="true" /></Button>
     </div>
     <MenuArea oncontextmenu={aim} disabled={trash.status === "failed"}>
@@ -140,6 +167,22 @@
   </MenuContent>
 </Menu>
 
+<AlertDialog controller={confirm.controller}>
+  <AlertDialogBackdrop />
+  <AlertDialogContent>
+    {#snippet children(state: DialogContentState<{ count: number }>)}
+      <div data-slot="stack">
+        <AlertDialogTitle>Delete {formatCount(state.payload?.count ?? 0)} for good?</AlertDialogTitle>
+        <AlertDialogDescription>This can't be undone.</AlertDialogDescription>
+      </div>
+      <div data-slot="row">
+        <AlertDialogClose>Cancel</AlertDialogClose>
+        <AlertDialogClose data-variant="destructive" value="confirm">Delete for good</AlertDialogClose>
+      </div>
+    {/snippet}
+  </AlertDialogContent>
+</AlertDialog>
+
 <style>
   .trash {
     display: flex;
@@ -150,7 +193,6 @@
   .tools {
     display: flex;
     flex: none;
-    justify-content: space-between;
     padding: 0 var(--space-2) var(--space-2);
     border-bottom: 1px solid var(--line-faint);
   }
@@ -159,6 +201,7 @@
   }
   .tools > :global(.refresh) {
     width: var(--size-sm);
+    margin-inline-start: auto;
     padding: 0;
   }
   .message {

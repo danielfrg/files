@@ -16,8 +16,14 @@ Open http://localhost:8091. It shows your home folder. The username and password
 
 ## Deleting
 
-What is deleted goes to the folder `.files-trash` in `FILES_ROOT`, and the Trash window puts it back. The app never
-empties it. The database knows where everything was, so keep the two together. With `FILES_ROOT` mounted read-only, people can only look.
+What is deleted or replaced goes to the folder `.files-trash` in `FILES_ROOT`, and the Trash window puts it back or
+empties it. Nothing else empties it. The database knows where everything was, so keep the two together. With
+`FILES_ROOT` mounted read-only, people can only look.
+
+## Copying and moving
+
+The server does it, also when the browser is closed, and goes on after a restart. Until a file is complete it is called
+`.files-part-` and a number, next to where it goes. Those are hidden, and removed at the end.
 
 ## Settings
 

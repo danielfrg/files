@@ -7,9 +7,18 @@
   import { join, nameOf, parts, renamed } from "./history";
   import type { Change } from "../../lib/changes";
 
-  type Props = { path: string; onvisit: (path: string) => void };
+  type Props = {
+    path: string;
+    onvisit: (path: string) => void;
+    /** Whether what is dragged can go to this folder. */
+    ondragto: (event: DragEvent, path: string) => boolean;
+    ondropto: (event: DragEvent, path: string) => void;
+  };
 
-  let { path, onvisit }: Props = $props();
+  let { path, onvisit, ondragto, ondropto }: Props = $props();
+
+  /** The folder that what is dragged would go to. */
+  let dropAt = $state<string>();
 
   type Branch = { name: string; path: string };
 
@@ -77,7 +86,15 @@
   {#each folders as folder (folder.path)}
     {const inside = $derived(loaded[folder.path])}
     <TreeItem value={folder.path} label={folder.name} branch={inside?.length !== 0}>
-      <TreeItemLabel>
+      <TreeItemLabel
+        class={dropAt === folder.path ? "target" : undefined}
+        ondragover={(event: DragEvent) => (dropAt = ondragto(event, folder.path) ? folder.path : undefined)}
+        ondragleave={() => (dropAt = undefined)}
+        ondrop={(event: DragEvent) => {
+          dropAt = undefined;
+          ondropto(event, folder.path);
+        }}
+      >
         {#if inside?.length !== 0}
           <TreeItemIndicator>
             {#snippet children(state)}
@@ -109,3 +126,9 @@
 >
   {@render branches([{ name: "Files", path: "/" }])}
 </Tree>
+
+<style>
+  :global([data-slot="tree-label"].target) {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+</style>

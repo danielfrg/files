@@ -5,6 +5,8 @@
   import { ThemeToggle } from "../design-system/custom/theme-toggle";
   import type { User } from "../lib/types";
   import { type App, appOf, apps } from "./apps";
+  import { isDragging } from "./dragging";
+  import { transfers } from "./transfers.svelte";
   import type { AppWindow } from "./windows";
 
   type Props = {
@@ -14,18 +16,31 @@
     onopen: (app: App) => void;
     /** A window's button was pressed. */
     onchoose: (id: string) => void;
+    /** Files are held over a window's button. */
+    onraise: (id: string) => void;
     onlogout: () => void;
   };
 
-  let { user, windows, activeId, onopen, onchoose, onlogout }: Props = $props();
+  let { user, windows, activeId, onopen, onchoose, onraise, onlogout }: Props = $props();
 
   const shown = $derived(windows.map((window) => ({ window, Icon: appOf(window.app)?.icon })));
+
+  const HOLD_MS = 500;
+  let holding: ReturnType<typeof setTimeout> | undefined;
+
+  function hold(event: DragEvent, id: string) {
+    clearTimeout(holding);
+    if (isDragging(event)) holding = setTimeout(() => onraise(id), HOLD_MS);
+  }
 </script>
 
 <header>
   {#each apps as app (app.id)}
     <Button data-variant="ghost" class="app" aria-label={`New ${app.name} window`} title={`New ${app.name} window`} onclick={() => onopen(app)}>
       <app.icon />
+      {#if app.id === "transfers" && transfers.active.length > 0}
+        <span class="count" aria-label={`${transfers.active.length} active`}>{transfers.active.length}</span>
+      {/if}
     </Button>
   {/each}
   <nav aria-label="Windows">
@@ -36,6 +51,9 @@
         aria-current={window.id === activeId ? "true" : undefined}
         title={window.title}
         onclick={() => onchoose(window.id)}
+        ondragenter={(event) => hold(event, window.id)}
+        ondragleave={() => clearTimeout(holding)}
+        ondrop={() => clearTimeout(holding)}
       >
         {#if Icon}<span class="icon"><Icon /></span>{/if}
         <span class="title">{window.title}</span>
@@ -65,8 +83,23 @@
     background: var(--surface-1);
   }
   header :global(.app) {
+    position: relative;
     width: var(--size);
     padding: 7px;
+  }
+  .count {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    min-width: 16px;
+    height: 16px;
+    padding-inline: 4px;
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--surface-1);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
   }
   header :global(.app svg) {
     width: 100%;
@@ -79,6 +112,10 @@
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
+  }
+  /* One target for what is dragged. */
+  .window > * {
+    pointer-events: none;
   }
   .window {
     display: flex;

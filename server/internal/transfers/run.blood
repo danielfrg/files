@@ -371,7 +371,8 @@ fn write_copy(mut run: Run, input: std.os.Fd, output: std.os.Fd, found: std.sys.
     if copied != after.len || after.modified != opened.modified || opened.modified != found.modified || opened.inode != found.inode { fail .Changed }
     // Not every disk can keep the time.
     std.sys.Fs.set_times_fd(output, .Omit, .At { value: opened.modified }) ?? ()
-    std.sys.Fs.sync(output, .Ordered) catch { e => fail files.paths.from_io(e) }
+    // The original is about to go. A copy keeps its original, and waiting for the disk makes many small files slow.
+    if run.is_move() { std.sys.Fs.sync(output, .Ordered) catch { e => fail files.paths.from_io(e) } }
 }
 
 /// Saves how far it got, if the last time was a while ago, and finds out whether it has to stop.

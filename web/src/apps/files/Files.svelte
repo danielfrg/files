@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, ArrowUp, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Trash2 } from "@lucide/svelte";
+  import { ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Scissors, Trash2 } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
   import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/svelte/menu";
   import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
   import { onDestroy, tick, untrack } from "svelte";
   import type { AppProps } from "../../desktop/apps";
+  import { clipboard } from "../../desktop/clipboard.svelte";
+  import { dragOver, drop, startDrag } from "../../desktop/dragging";
   import { failed, trashed } from "../../desktop/notices";
+  import { transfers } from "../../desktop/transfers.svelte";
   import { createFolder, listFolder, moveToTrash, rename } from "../../lib/api";
   import { announce, type Change, listen } from "../../lib/changes";
   import { formatCount, formatSize } from "../../lib/format";
@@ -18,7 +21,7 @@
   import MenuArea from "./MenuArea.svelte";
   import PathBar from "./PathBar.svelte";
   import { choose, clear, follow, forMenu, none } from "./selection";
-  import { isFromPointer, isTrashKey, RENAME_KEY, TRASH_KEY } from "./menu";
+  import { clipboardKey, COPY_KEY, CUT_KEY, isFromPointer, isTrashKey, PASTE_KEY, RENAME_KEY, TRASH_KEY } from "./menu";
 
   let { data, active, update, setTitle }: AppProps = $props();
 
@@ -36,6 +39,8 @@
   const namingAt = $derived(naming && !naming.isNew ? folder.entries.findIndex((entry) => entry?.name === naming?.name) : -1);
   const chosen = $derived([...selection.chosen].map((index) => folder.entries[index]));
   const only = $derived(chosen.length === 1 ? chosen[0] : undefined);
+  /** Something is dragged over the empty folder. */
+  let isDropTarget = $state(false);
   /** The folder that was open before. */
   let last = "";
   /** What to choose when the entries are there. */
@@ -174,9 +179,46 @@
     }
   }
 
+  async function hold(isCut: boolean) {
+    if (selection.chosen.size === 0) return;
+    const place = path;
+    try {
+      const entries = await folder.take([...selection.chosen]);
+      clipboard.held = { isCut, folder: place, paths: entries.map((entry) => join(place, entry.name)) };
+    } catch (error) {
+      failed(isCut ? "Nothing cut" : "Nothing copied", error);
+    }
+  }
+
+  async function paste() {
+    const { held } = clipboard;
+    if (!held || folder.status !== "ready") return;
+    // What was cut can be pasted once.
+    if (held.isCut) clipboard.held = undefined;
+    if (held.isCut && held.folder === path) return;
+    try {
+      await transfers.start(held.isCut ? "move" : "copy", held.paths, path);
+    } catch (error) {
+      failed("Nothing pasted", error);
+      if (held.isCut) clipboard.held ??= held;
+    }
+  }
+
+  /** All that is chosen. What wasn't loaded yet is asked for in the meantime. */
+  function drag(event: DragEvent) {
+    const place = path;
+    const paths = (entries: Entry[]) => entries.map((entry) => join(place, entry.name));
+    const known = [...selection.chosen].flatMap((index) => folder.entries[index] ?? []);
+    const label = selection.chosen.size === 1 ? (known[0]?.name ?? "") : formatCount(selection.chosen.size);
+    startDrag(event, { folder: place, paths: paths(known) }, folder.take([...selection.chosen]).then(paths), label);
+  }
+
   function act(value: string) {
     if (value === "open" && only) open(only);
     else if (value === "rename") startRename();
+    else if (value === "cut") void hold(true);
+    else if (value === "copy") void hold(false);
+    else if (value === "paste") void paste();
     else if (value === "trash") void trash();
     else if (value === "new-folder") startFolder();
     else if (value === "refresh") refresh();
@@ -203,6 +245,17 @@
 
   function key(event: KeyboardEvent) {
     if ((event.target as Element).closest("input, [role=menu]")) return;
+    const held = clipboardKey(event);
+    if (held) {
+      const isInContents = (event.target as Element).closest("[data-window-focus]");
+      if (!isInContents) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (held === "v") void paste();
+      else void hold(held === "x");
+      return;
+    }
     if (isTrashKey(event) || event.key === "F2") {
       if (!(event.target as Element).closest("[role=listbox]")) return;
       event.preventDefault();
@@ -224,10 +277,13 @@
 {#snippet forChosen()}
   <MenuItem value="open" disabled={!only?.openable || only.kind !== "folder"}><FolderOpen aria-hidden="true" />Open</MenuItem>
   <MenuItem value="rename" shortcut={RENAME_KEY} disabled={!only}><Pencil aria-hidden="true" />Rename</MenuItem>
+  <MenuItem value="cut" shortcut={CUT_KEY}><Scissors aria-hidden="true" />Cut</MenuItem>
+  <MenuItem value="copy" shortcut={COPY_KEY}><Copy aria-hidden="true" />Copy</MenuItem>
   <MenuItem value="trash" shortcut={TRASH_KEY}><Trash2 aria-hidden="true" />Move to trash</MenuItem>
 {/snippet}
 {#snippet forFolder()}
   <MenuItem value="new-folder" disabled={folder.status !== "ready"}><FolderPlus aria-hidden="true" />New folder</MenuItem>
+  <MenuItem value="paste" shortcut={PASTE_KEY} disabled={!clipboard.held || folder.status !== "ready"}><ClipboardPaste aria-hidden="true" />Paste</MenuItem>
   <MenuItem value="refresh"><RefreshCw aria-hidden="true" />Refresh</MenuItem>
 {/snippet}
 
@@ -268,7 +324,7 @@
     </SegmentedControl>
   </div>
   <div class="body">
-    <div class="tree"><FolderTree bind:this={tree} {path} onvisit={(to) => go(visit(view.history, to))} /></div>
+    <div class="tree"><FolderTree bind:this={tree} {path} onvisit={(to) => go(visit(view.history, to))} ondragto={dragOver} ondropto={drop} /></div>
     <MenuArea oncontextmenu={aim} disabled={folder.status === "failed"}>
       {#if folder.problem && folder.status === "failed"}
         <div class="message" tabindex="-1" data-window-focus>
@@ -283,7 +339,20 @@
           {/if}
         </div>
       {:else if folder.status === "ready" && folder.entries.length === 0 && !naming?.isNew}
-        <div class="message" tabindex="-1" data-window-focus><p>This folder is empty</p></div>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class={["message", { target: isDropTarget }]}
+          tabindex="-1"
+          data-window-focus
+          ondragover={(event) => (isDropTarget = dragOver(event, path))}
+          ondragleave={() => (isDropTarget = false)}
+          ondrop={(event) => {
+            isDropTarget = false;
+            void drop(event, path);
+          }}
+        >
+          <p>This folder is empty</p>
+        </div>
       {:else}
         <Items
           bind:this={items}
@@ -300,6 +369,10 @@
           onselect={(next) => (selection = next)}
           onopen={open}
           onsort={sortBy}
+          isFaded={(entry) => clipboard.hasCut(join(path, entry.name))}
+          ondrag={drag}
+          ondragto={(event, entry) => dragOver(event, entry ? join(path, entry.name) : path)}
+          ondropto={(event, entry) => void drop(event, entry ? join(path, entry.name) : path)}
           onshow={(first, last) => folder.need(first, last)}
           naming={namingAt}
           onname={saveName}
@@ -387,6 +460,9 @@
     color: var(--muted);
     text-align: center;
     outline: none;
+  }
+  .message.target {
+    box-shadow: inset 0 0 0 2px var(--accent);
   }
   footer {
     display: flex;

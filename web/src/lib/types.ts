@@ -39,3 +39,49 @@ export type Outcome = {
 };
 
 export type Sort = "name" | "size" | "modified" | "kind";
+
+/** Something the server does in the background. */
+export type Transfer = {
+  id: number;
+  /** `erase` empties the trash. */
+  kind: "copy" | "move" | "erase";
+  /** `asking` waits for an answer about names that are taken. */
+  status: "waiting" | "running" | "stopping" | "asking" | "done" | "failed" | "cancelled";
+  username: string;
+  /** The folder where it goes. */
+  target: string;
+  /** The first of the things. */
+  name: string;
+  count: number;
+  /** The folder where the first one was. */
+  origin: string;
+  /** 1 when it is known how much there is to do. */
+  planned: number;
+  total_files: number;
+  done_files: number;
+  /** 0 when nothing has to be copied. */
+  total_bytes: number;
+  done_bytes: number;
+  failed: number;
+  skipped: number;
+  conflicts: number;
+  current: string;
+  created: number;
+  /** 0 until then. */
+  finished: number;
+};
+
+/** A file that needs an answer, or that went wrong. Then it has a `code` and a `detail`. */
+export type Problem = {
+  item: number;
+  source: string;
+  target: string;
+  size: number;
+  modified: number;
+  there_size: number;
+  there_modified: number;
+  code: string;
+  detail: string;
+};
+
+export type Choice = "skip" | "keep_both" | "replace";

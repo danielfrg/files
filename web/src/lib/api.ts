@@ -1,4 +1,4 @@
-import type { Listing, Outcome, Sort, TrashItem } from "./types";
+import type { Choice, Listing, Outcome, Problem, Sort, Transfer, TrashItem } from "./types";
 
 /** Something the server refused, or `offline` when it didn't answer. */
 export class ApiError extends Error {
@@ -65,6 +65,44 @@ export async function listTrash(options: Pick<ListOptions, "offset" | "limit" | 
   const query = new URLSearchParams({ offset: String(options.offset ?? 0), limit: String(options.limit ?? 500) });
   const response = await request(`/api/trash?${query}`, { signal: options.signal });
   return (await response.json()) as { items: TrashItem[]; total: number };
+}
+
+export type Detail = { transfer: Transfer; problems: Problem[] };
+
+export async function listTransfers(): Promise<Transfer[]> {
+  return ((await (await request("/api/transfers", {})).json()) as { transfers: Transfer[] }).transfers;
+}
+
+export async function getTransfer(id: number): Promise<Detail> {
+  return (await (await request(`/api/transfers/${id}`, {})).json()) as Detail;
+}
+
+/** Copies or moves `paths` into the folder `target`, and asks when names are taken. */
+export async function startTransfer(kind: "copy" | "move", paths: string[], target: string): Promise<Transfer> {
+  return (await (await post("/api/transfers", { kind, paths, target, choice: "ask" })).json()) as Transfer;
+}
+
+/** Deletes for good what was in the trash at `until`, in milliseconds since 1970. */
+export async function emptyTrash(until: number): Promise<Transfer> {
+  return (await (await post("/api/trash/empty", { until })).json()) as Transfer;
+}
+
+/** For the file `item`, or for all that wait for an answer. */
+export async function answerTransfer(id: number, choice: Choice, item?: number): Promise<Detail> {
+  return (await (await post(`/api/transfers/${id}/answer`, { choice, item: item ?? null })).json()) as Detail;
+}
+
+export async function cancelTransfer(id: number): Promise<void> {
+  await post(`/api/transfers/${id}/cancel`, {});
+}
+
+export async function retryTransfer(id: number): Promise<void> {
+  await post(`/api/transfers/${id}/retry`, { choice: "ask" });
+}
+
+/** Forgets those that ended. */
+export async function clearTransfers(): Promise<void> {
+  await post("/api/transfers/clear", {});
 }
 
 /** One part after the other. When the server doesn't take one, that and the rest failed. */

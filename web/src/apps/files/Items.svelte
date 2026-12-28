@@ -29,6 +29,13 @@
     naming?: number;
     /** Something new above the entries, whose name is a text field. It has no position: -1. */
     draft?: T;
+    /** Drawn lighter: it is about to go somewhere else. */
+    isFaded?: (entry: T) => boolean;
+    /** Nothing can be dragged without it. It is for all that is chosen. */
+    ondrag?: (event: DragEvent) => void;
+    /** Whether what is dragged can go to this entry, or to where all of them are. */
+    ondragto?: (event: DragEvent, entry?: T) => boolean;
+    ondropto?: (event: DragEvent, entry?: T) => void;
     onname?: (name: string) => Promise<string | undefined>;
     oncancelname?: () => void;
   };
@@ -49,6 +56,10 @@
     onshow,
     naming = -1,
     draft,
+    isFaded,
+    ondrag,
+    ondragto,
+    ondropto,
     onname,
     oncancelname,
   }: Props = $props();
@@ -68,6 +79,9 @@
   let pointer = "mouse";
   /** Where the pointer went down last. Undefined next to the entries. */
   let pressed: number | undefined;
+
+  /** Where what is dragged would go: a folder in here, or -1 for next to them. */
+  let dropAt = $state<number>();
 
   export function pressedAt(): number | undefined {
     return pressed;
@@ -126,6 +140,29 @@
     onselect(choose(selection, index, { range: event.shiftKey, toggle: event.metaKey || event.ctrlKey }));
   }
 
+  /** Only folders take something. On anything else it goes next to it. */
+  function folderAt(event: Event): number {
+    const index = indexOf(event);
+    return index !== undefined && entries[index]?.kind === "folder" ? index : -1;
+  }
+
+  function drag(event: DragEvent) {
+    const index = indexOf(event);
+    if (index === undefined || !ondrag) return;
+    if (!selection.chosen.has(index)) onselect(choose(none, index));
+    ondrag(event);
+  }
+
+  function dragTo(event: DragEvent) {
+    const index = folderAt(event);
+    dropAt = ondragto?.(event, entries[index]) ? index : undefined;
+  }
+
+  function dropOn(event: DragEvent) {
+    dropAt = undefined;
+    ondropto?.(event, entries[folderAt(event)]);
+  }
+
   function key(event: KeyboardEvent) {
     const isCommand = event.metaKey || event.ctrlKey;
     if (isCommand && event.key === "a") {
@@ -177,7 +214,7 @@
   bind:this={list}
   bind:clientWidth={width}
   bind:clientHeight={height}
-  class={["items", view, { active, "with-from": hasFrom }]}
+  class={["items", view, { active, "with-from": hasFrom, target: dropAt === -1 }]}
   role="listbox"
   aria-label="Contents"
   aria-multiselectable="true"
@@ -191,6 +228,12 @@
     pressed = indexOf(event);
   }}
   onclick={press}
+  ondragstart={drag}
+  ondragover={dragTo}
+  ondragleave={(event) => {
+    if (!list.contains(event.relatedTarget as Node | null)) dropAt = undefined;
+  }}
+  ondrop={dropOn}
   onkeydown={key}
 >
   <div class="all" style:height={`${Math.ceil(total / perRow) * rowHeight}px`}>
@@ -200,7 +243,8 @@
       <!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events -->
       <div
         id={`${id}-${index}`}
-        class={["item columns", { chosen: isChosen, cursor: index === selection.cursor, closed: entry && !entry.openable }]}
+        class={["item columns", { chosen: isChosen, cursor: index === selection.cursor, closed: entry && !entry.openable, faded: entry && isFaded?.(entry), target: dropAt === index && index >= 0 }]}
+        draggable={ondrag && !isTouch && entry && index >= 0 && index !== naming ? "true" : undefined}
         data-index={index}
         role="option"
         aria-selected={isChosen}
@@ -346,7 +390,14 @@
   .active .item.chosen {
     background: color-mix(in oklab, var(--accent) 16%, transparent);
   }
-  .items:focus-visible .cursor {
+  .faded {
+    opacity: 0.5;
+  }
+  .items.target,
+  .item.target {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .items:focus-visible .cursor:not(.target) {
     box-shadow: inset 0 0 0 1px var(--accent);
   }
   .name {
