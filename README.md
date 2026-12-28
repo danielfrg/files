@@ -25,6 +25,13 @@ empties it. Nothing else empties it. The database knows where everything was, so
 The server does it, also when the browser is closed, and goes on after a restart. Until a file is complete it is called
 `.files-part-` and a number, next to where it goes. Those are hidden, and removed at the end.
 
+## Opening, downloading and uploading
+
+Pictures, films, sound, PDFs and text open in a window, when the browser can show them. Anything else is downloaded:
+more than one thing, or a folder, as a zip. Files and folders from the computer can be dropped on any folder. The tab
+sends them, so it has to stay open until they are there. A proxy in front of the server mustn't end requests that take
+long, or it cuts large downloads.
+
 ## Settings
 
 | Variable | |

@@ -25,6 +25,13 @@ Rules:
 - What can take long is a transfer (`internal/transfers`): `plan` writes its steps to the database, and `run` does them on
   threads of its own. A crash can come between any two lines, so each step first looks whether it was done already, and
   `crash_tests` dies at every one of them.
+- Downloads and zips are streams (`internal/streams`): threads read the disk (`internal/contents`) and the thread that
+  answers requests only passes on what is there, at most 60 KB at once. Handlers name the stream in a header that
+  `bootstrap` takes out again.
+- Uploads (`internal/uploads`) come in parts of at most 4 MB, because a request is kept in memory. The file gets its name
+  when all of it is there.
+- Files are never answered with a type that can run as the app: `handlers/api/contents` only names pictures, films, sound
+  and PDFs, in a sandbox.
 - Client paths start with `/` and are relative to `FILES_ROOT`. `internal/paths` turns them into real ones and
   refuses what leads outside. No answer or error may have a real path in it.
 - Nothing replaces or removes what people have: new names go through `changes.move_entry`, and deleting is moving to
@@ -38,7 +45,7 @@ Svelte 5, Inertia and TypeScript. In `web/src/`:
 
 - `pages/`: one component per page, named by the handlers (`Desktop/Index`)
 - `desktop/`: the windows, the top bar with the transfers, what is copied or dragged, and `apps.ts`, the list of apps. A new app is
-  an entry there
+  an entry there. `uploads.svelte.ts` is what this tab sends to the server
 - `apps/`: a folder for each app
 - `lib/`: helpers, `changes.ts`, which tells the other windows what changed, and `types.ts`, which mirrors what the API answers
 - `design-system/`: the theme, synced. Never edit it here: change it in the design system and sync it

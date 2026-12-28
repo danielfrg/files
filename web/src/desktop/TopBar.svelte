@@ -4,8 +4,9 @@
   import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/svelte/menu";
   import { ThemeToggle } from "../design-system/custom/theme-toggle";
   import type { User } from "../lib/types";
-  import { type App, appOf, apps } from "./apps";
+  import { type App, appOf, launchers } from "./apps";
   import { isDragging } from "./dragging";
+  import { isFromComputer } from "./dropped";
   import TransfersButton from "./TransfersButton.svelte";
   import type { AppWindow } from "./windows";
 
@@ -30,12 +31,12 @@
 
   function hold(event: DragEvent, id: string) {
     clearTimeout(holding);
-    if (isDragging(event)) holding = setTimeout(() => onraise(id), HOLD_MS);
+    if (isDragging(event) || isFromComputer(event)) holding = setTimeout(() => onraise(id), HOLD_MS);
   }
 </script>
 
 <header>
-  {#each apps as app (app.id)}
+  {#each launchers as app (app.id)}
     <Button data-variant="ghost" class="app" aria-label={`New ${app.name} window`} title={`New ${app.name} window`} onclick={() => onopen(app)}>
       <app.icon />
     </Button>

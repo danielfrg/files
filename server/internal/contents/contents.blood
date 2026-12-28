@@ -101,8 +101,8 @@ struct Sending { id: u64, zip: Zip, out: std.bytes.Bytes, missing: Vec<str> }
 fn send_zip(root: str, id: u64, paths: [str]) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
     let sending = Sending { id, zip: Zip.new(), out: std.bytes.Bytes.new(), missing: [] }
     for path in paths {
-        let found = look(root, path) catch { _ => {
-            sending.missing.push(path.clone())
+        let found = look(root, path) catch { e => {
+            sending.missing.push("$path: ${why(e)}")
             continue
         } }
         if found.kind == "folder" { add_folder(mut sending, root, path, found.name, found.modified)? } else { add_file(mut sending, root, path, found.name)? }
@@ -115,8 +115,8 @@ fn send_zip(root: str, id: u64, paths: [str]) needs { files.streams.Streams, std
 fn add_folder(mut sending: Sending, root: str, path: str, name: str, modified: i64)
     needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
     let query = files.folders.Query { path: path.clone(), sort: .Name, descending: false, offset: 0, limit: std.u64.MAX }
-    let listing = files.folders.list(root, query) catch { _ => {
-        sending.missing.push(path.clone())
+    let listing = files.folders.list(root, query) catch { e => {
+        sending.missing.push("$path: ${why(e)}")
         return
     } }
     let begun = begin(mut sending.zip, name, 0, modified / 1_000_000_000, true, mut sending.out)
@@ -127,9 +127,18 @@ fn add_folder(mut sending: Sending, root: str, path: str, name: str, modified: i
         match entry.kind {
             "file" => add_file(mut sending, root, inside, its_name)?,
             // A link to a folder could lead back to this one.
-            "folder" => if is_link(root, path, entry.name) { sending.missing.push(inside) } else { add_folder(mut sending, root, inside, its_name, entry.modified * 1_000_000)? },
-            _ => sending.missing.push(inside),
+            "folder" => if is_link(root, path, entry.name) { sending.missing.push("$inside: it is a link to a folder") } else { add_folder(mut sending, root, inside, its_name, entry.modified * 1_000_000)? },
+            _ => sending.missing.push("$inside: it isn't a file"),
         }
+    }
+}
+
+/// For people, in the zip.
+fn why(error: files.paths.Error) -> str {
+    match error {
+        .NotAllowed => "the server may not open it",
+        .NotFound | .Outside => "it isn't there",
+        _ => "it can't be read",
     }
 }
 
@@ -140,8 +149,8 @@ fn is_link(root: str, folder: str, name: str) -> bool needs { std.sys.Fs } {
 
 /// One that can't be opened doesn't stop the others.
 fn add_file(mut sending: Sending, root: str, path: str, name: str) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
-    let file = open(root, path) catch { _ => {
-        sending.missing.push(path.clone())
+    let file = open(root, path) catch { e => {
+        sending.missing.push("$path: ${why(e)}")
         return
     } }
     defer std.sys.Fs.close_quiet(move file)

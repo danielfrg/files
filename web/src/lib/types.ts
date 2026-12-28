@@ -40,11 +40,11 @@ export type Outcome = {
 
 export type Sort = "name" | "size" | "modified" | "kind";
 
-/** Something the server does in the background. */
+/** Something that goes on in the background. */
 export type Transfer = {
   id: number;
-  /** `erase` empties the trash. */
-  kind: "copy" | "move" | "erase";
+  /** `erase` empties the trash. An `upload` is done by this tab, and the server doesn't know of it. */
+  kind: "copy" | "move" | "erase" | "upload";
   /** `asking` waits for an answer about names that are taken. */
   status: "waiting" | "running" | "stopping" | "asking" | "done" | "failed" | "cancelled";
   username: string;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Columns3, Copy, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Scissors, Trash2 } from "@lucide/svelte";
+  import { ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Columns3, Copy, Download, Ellipsis, FolderOpen, FolderPlus, LayoutGrid, List, Pencil, RefreshCw, Scissors, Trash2, Upload } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
   import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/svelte/menu";
   import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/svelte/segmented-control";
@@ -7,12 +7,16 @@
   import type { AppProps } from "../../desktop/apps";
   import { clipboard } from "../../desktop/clipboard.svelte";
   import { dragOver, drop, startDrag } from "../../desktop/dragging";
+  import { download } from "../../desktop/download";
+  import { chosen as picked } from "../../desktop/dropped";
   import { failed, trashed } from "../../desktop/notices";
   import { transfers } from "../../desktop/transfers.svelte";
+  import { uploads } from "../../desktop/uploads.svelte";
   import { createFolder, listFolder, moveToTrash, rename } from "../../lib/api";
   import { announce, type Change, listen } from "../../lib/changes";
   import { formatCount, formatSize } from "../../lib/format";
   import type { Entry, Sort } from "../../lib/types";
+  import { viewOf } from "../viewer/view";
   import { fileColumns } from "./columns";
   import Details from "./Details.svelte";
   import { Folder } from "./folder.svelte";
@@ -24,7 +28,7 @@
   import { choose, clear, follow, forMenu, none, type Selection } from "./selection";
   import { clipboardKey, COPY_KEY, CUT_KEY, isFromPointer, isTrashKey, PASTE_KEY, RENAME_KEY, TRASH_KEY } from "./menu";
 
-  let { data, active, update, setTitle }: AppProps = $props();
+  let { data, active, update, setTitle, openWindow }: AppProps = $props();
 
   const view = $derived(asView(data));
   const path = $derived(current(view.history));
@@ -122,6 +126,7 @@
 
   let root: HTMLElement;
   let panes: HTMLElement | undefined;
+  let picker: HTMLInputElement;
 
   // The end is what one looks at.
   $effect(() => {
@@ -160,7 +165,11 @@
   }
 
   function open(entry: Entry, at = path) {
-    if (entry.kind === "folder" && entry.openable) go(visit(view.history, join(at, entry.name)));
+    if (!entry.openable) return;
+    const inside = join(at, entry.name);
+    if (entry.kind === "folder") go(visit(view.history, inside));
+    else if (entry.kind === "file" && viewOf(entry.name)) openWindow("viewer", inside);
+    else if (entry.kind === "file") void download([inside]);
   }
 
   /** Goes to another column, where `next` is chosen, or else what leads to the column from before. */
@@ -259,6 +268,24 @@
     }
   }
 
+  async function downloadChosen() {
+    const place = path;
+    try {
+      const entries = await folder.take([...selection.chosen]);
+      await download(entries.map((entry) => join(place, entry.name)));
+    } catch (error) {
+      failed("Nothing downloaded", error);
+    }
+  }
+
+  /** Where the files go that are chosen now. */
+  let uploadTo = "";
+
+  function askFiles() {
+    uploadTo = path;
+    picker.click();
+  }
+
   async function paste() {
     const { held } = clipboard;
     if (!held || folder.status !== "ready") return;
@@ -283,6 +310,8 @@
 
   function act(value: string) {
     if (value === "open" && only) open(only);
+    else if (value === "download") void downloadChosen();
+    else if (value === "upload") askFiles();
     else if (value === "rename") startRename();
     else if (value === "cut") void hold(true);
     else if (value === "copy") void hold(false);
@@ -357,7 +386,8 @@
 </script>
 
 {#snippet forChosen()}
-  <MenuItem value="open" disabled={!only?.openable || only.kind !== "folder"}><FolderOpen aria-hidden="true" />Open</MenuItem>
+  <MenuItem value="open" disabled={!only?.openable || (only.kind !== "folder" && !viewOf(only.name))}><FolderOpen aria-hidden="true" />Open</MenuItem>
+  <MenuItem value="download"><Download aria-hidden="true" />Download</MenuItem>
   <MenuItem value="rename" shortcut={RENAME_KEY} disabled={!only}><Pencil aria-hidden="true" />Rename</MenuItem>
   <MenuItem value="cut" shortcut={CUT_KEY}><Scissors aria-hidden="true" />Cut</MenuItem>
   <MenuItem value="copy" shortcut={COPY_KEY}><Copy aria-hidden="true" />Copy</MenuItem>
@@ -365,6 +395,7 @@
 {/snippet}
 {#snippet forFolder()}
   <MenuItem value="new-folder" disabled={folder.status !== "ready"}><FolderPlus aria-hidden="true" />New folder</MenuItem>
+  <MenuItem value="upload" disabled={folder.status !== "ready"}><Upload aria-hidden="true" />Upload</MenuItem>
   <MenuItem value="paste" shortcut={PASTE_KEY} disabled={!clipboard.held || folder.status !== "ready"}><ClipboardPaste aria-hidden="true" />Paste</MenuItem>
 {/snippet}
 
@@ -441,6 +472,17 @@
 >
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={root} class="files" onkeydowncapture={key}>
+  <input
+    bind:this={picker}
+    type="file"
+    multiple
+    hidden
+    onchange={() => {
+      uploads.start(picked(picker.files ?? []), uploadTo);
+      // The same file can be chosen again.
+      picker.value = "";
+    }}
+  />
   <div class="tools">
     <Button data-variant="ghost" aria-label="Back" title="Back" disabled={view.history.index === 0} onclick={() => go(back(view.history))}>
       <ArrowLeft aria-hidden="true" />

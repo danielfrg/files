@@ -2,7 +2,7 @@ import { toast } from "@ui-sdk/svelte/toast";
 import { tick } from "svelte";
 import { listTransfers, startTransfer } from "../lib/api";
 import { announce } from "../lib/changes";
-import { changesOf, detailOf, isActive, type Sample, secondsLeft, titleOf } from "../lib/transfers";
+import { changesOf, detailOf, isActive, type Sample, sampled, secondsLeft, titleOf } from "../lib/transfers";
 import type { Transfer } from "../lib/types";
 
 const FIRST_MS = 150;
@@ -11,8 +11,6 @@ const RUNNING_MS = 1000;
 const IDLE_MS = 5000;
 /** Open folders aren't asked for more often while something goes on. */
 const ANNOUNCE_MS = 2500;
-/** The speed goes by this many of the last answers. */
-const SAMPLES = 15;
 
 /** What the server does in the background. It is asked every second while something runs. */
 class Transfers {
@@ -99,7 +97,7 @@ class Transfers {
     const now = Date.now();
     const samples = new Map<number, Sample[]>();
     for (const { id, status, done_bytes: bytes } of all) {
-      if (status === "running") samples.set(id, [...(this.#samples.get(id) ?? []), { at: now, bytes }].slice(-SAMPLES));
+      if (status === "running") samples.set(id, sampled(this.#samples.get(id) ?? [], { at: now, bytes }));
     }
     this.#samples = samples;
     const before = new Map(this.all.map((transfer) => [transfer.id, transfer]));

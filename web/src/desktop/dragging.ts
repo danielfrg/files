@@ -1,7 +1,9 @@
-// Dragging files from one place to another, also between windows.
+// Dragging files from one place to another, also between windows and from the computer.
 import { canGo, type Carried } from "../lib/carry";
+import { gather, isFromComputer } from "./dropped";
 import { failed } from "./notices";
 import { transfers } from "./transfers.svelte";
+import { uploads } from "./uploads.svelte";
 
 const TYPE = "application/x-files-";
 const isApple = /Mac|iP(hone|ad)/.test(navigator.platform);
@@ -35,6 +37,11 @@ export function isDragging(event: DragEvent): boolean {
 
 /** Whether what is dragged can be dropped in the folder `target`. Then the pointer shows what would happen. */
 export function dragOver(event: DragEvent, target: string): boolean {
+  if (event.dataTransfer && isFromComputer(event)) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    return true;
+  }
   if (!event.dataTransfer || !carried || !isDragging(event)) return false;
   const isCopy = isCopying(event);
   if (!canGo(carried.known, target, isCopy)) return false;
@@ -44,7 +51,16 @@ export function dragOver(event: DragEvent, target: string): boolean {
 }
 
 export async function drop(event: DragEvent, target: string): Promise<void> {
-  if (!dragOver(event, target) || !carried) return;
+  if (!dragOver(event, target)) return;
+  if (event.dataTransfer && isFromComputer(event)) {
+    try {
+      uploads.start(await gather(event.dataTransfer), target);
+    } catch (error) {
+      failed("Nothing uploaded", error);
+    }
+    return;
+  }
+  if (!carried) return;
   const isCopy = isCopying(event);
   const { all } = carried;
   carried = undefined;

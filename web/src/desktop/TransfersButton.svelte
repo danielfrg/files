@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeftRight, Copy, FolderInput, Trash2 } from "@lucide/svelte";
+  import { ArrowLeftRight, Copy, FolderInput, Trash2, Upload } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
   import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/svelte/popover";
   import { Progress, ProgressIndicator, ProgressTrack } from "@ui-sdk/svelte/progress";
@@ -10,19 +10,24 @@
   import type { Problem, Transfer } from "../lib/types";
   import { failed } from "./notices";
   import { transfers } from "./transfers.svelte";
+  import { uploads } from "./uploads.svelte";
 
-  const ended = $derived(transfers.all.filter((transfer) => !isActive(transfer)));
+  const all = $derived([...uploads.all, ...transfers.all]);
+  const active = $derived(uploads.active.length + transfers.active.length);
+  const ended = $derived(all.filter((transfer) => !isActive(transfer)));
   /** What went wrong, of the one that is open. */
   let opened = $state.raw<{ id: number; problems: Problem[] }>();
 
   // Somebody else can start one while it is open.
   $effect(() => (transfers.isShown ? untrack(() => transfers.watch()) : undefined));
 
+  const MOST_PROBLEMS = 100;
+
   let header = $state<HTMLElement>();
 
   // A button that was pressed can be gone or disabled now. Without the focus the list would close.
   $effect(() => {
-    void transfers.all;
+    void all;
     const focused = document.activeElement;
     if (header && (focused === document.body || focused?.matches(":disabled"))) header.closest<HTMLElement>("[data-slot=popover-content]")?.focus();
   });
@@ -37,20 +42,33 @@
     transfers.look();
   }
 
-  function again({ id }: Transfer) {
+  function again({ id, kind }: Transfer) {
     // The next time it can be something else that goes wrong.
     if (opened?.id === id) opened = undefined;
+    if (kind === "upload") return uploads.retry(id);
     void act("Not tried again", () => retryTransfer(id));
   }
 
   /** The question comes instead of the list, and not above it. */
-  function answer({ id }: Transfer) {
+  function answer({ id, kind }: Transfer) {
     transfers.isShown = false;
-    transfers.asking = id;
+    if (kind === "upload") uploads.asking = id;
+    else transfers.asking = id;
   }
 
-  async function toggle({ id }: Transfer) {
+  function cancel({ id, kind }: Transfer) {
+    if (kind === "upload") uploads.cancel(id);
+    else void act("Not cancelled", () => cancelTransfer(id));
+  }
+
+  function clear() {
+    uploads.clear();
+    if (transfers.all.some((transfer) => !isActive(transfer))) void act("Not cleared", clearTransfers);
+  }
+
+  async function toggle({ id, kind }: Transfer) {
     if (opened?.id === id) return void (opened = undefined);
+    if (kind === "upload") return void (opened = { id, problems: uploads.problems(id).slice(0, MOST_PROBLEMS) });
     await act("The files couldn't be loaded", async () => {
       opened = { id, problems: (await getTransfer(id)).problems };
     });
@@ -58,32 +76,32 @@
 </script>
 
 {#snippet texts(transfer: Transfer)}
-  {const Icon = $derived(transfer.kind === "copy" ? Copy : transfer.kind === "move" ? FolderInput : Trash2)}
+  {const Icon = $derived(transfer.kind === "copy" ? Copy : transfer.kind === "move" ? FolderInput : transfer.kind === "upload" ? Upload : Trash2)}
   <Icon aria-hidden="true" />
   <span class="title">{titleOf(transfer)}</span>
-  <span class={["detail", { wrong: transfer.status === "failed" }]}>{detailOf(transfer, transfers.secondsLeft(transfer))}</span>
+  <span class={["detail", { wrong: transfer.status === "failed" }]}>{detailOf(transfer, (transfer.kind === "upload" ? uploads : transfers).secondsLeft(transfer))}</span>
 {/snippet}
 
 <Popover bind:open={transfers.isShown}>
-<PopoverTrigger data-variant="ghost" class="transfers-button" aria-label={transfers.active.length > 0 ? `Transfers, ${transfers.active.length} active` : "Transfers"} title="Transfers">
+<PopoverTrigger data-variant="ghost" class="transfers-button" aria-label={active > 0 ? `Transfers, ${active} active` : "Transfers"} title="Transfers">
   <ArrowLeftRight aria-hidden="true" />
-  {#if transfers.active.length > 0}<span class="count" aria-hidden="true">{transfers.active.length}</span>{/if}
+  {#if active > 0}<span class="count" aria-hidden="true">{active}</span>{/if}
 </PopoverTrigger>
 <PopoverContent align="end" sideOffset={6} class="transfers">
   <header bind:this={header}>
     <PopoverTitle>Transfers</PopoverTitle>
-    {#if ended.length > 0}<Button data-variant="ghost" onclick={() => act("Not cleared", clearTransfers)}>Clear finished</Button>{/if}
+    {#if ended.length > 0}<Button data-variant="ghost" onclick={clear}>Clear finished</Button>{/if}
   </header>
-  {#if transfers.status === "failed"}
+  {#if transfers.status === "failed" && uploads.all.length === 0}
     <div class="message">
       <p>The server doesn't answer</p>
       <Button onclick={() => transfers.look()}>Try again</Button>
     </div>
-  {:else if transfers.status === "ready" && transfers.all.length === 0}
+  {:else if transfers.status === "ready" && all.length === 0}
     <div class="message"><p>No transfers</p></div>
   {:else}
     <ul class="list">
-      {#each transfers.all as transfer (transfer.id)}
+      {#each all as transfer (transfer.id)}
         <li>
           {#if transfer.status === "failed"}
             <button type="button" class="texts" aria-expanded={opened?.id === transfer.id} onclick={() => toggle(transfer)}>{@render texts(transfer)}</button>
@@ -96,7 +114,7 @@
             <Button onclick={() => again(transfer)}>Try again</Button>
           {/if}
           {#if isActive(transfer)}
-            <Button disabled={transfer.status === "stopping"} onclick={() => act("Not cancelled", () => cancelTransfer(transfer.id))}>Cancel</Button>
+            <Button disabled={transfer.status === "stopping"} onclick={() => cancel(transfer)}>Cancel</Button>
           {/if}
           {#if transfer.status === "running" || transfer.status === "stopping"}
             {const fraction = $derived(fractionOf(transfer))}

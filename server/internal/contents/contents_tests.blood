@@ -86,7 +86,7 @@ test "a zip has the folders, and says what it hasn't" {
             assert text.starts_with("PK")
             for name in ["shows/", "shows/none/", "shows/one/", "shows/one/a", "film", "Not in this zip.txt"] { assert text.contains(name) }
             assert text.contains("0123456789")
-            assert text.contains("/shows/again\n/gone")
+            assert text.contains("/shows/again: it is a link to a folder\n/gone: it isn't there")
             assert !text.contains("keep")
         }?
     }

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Transfer } from "./types";
-import { changesOf, detailOf, fractionOf, isActive, secondsLeft, titleOf } from "./transfers";
+import { changesOf, detailOf, fractionOf, isActive, type Sample, sampled, secondsLeft, titleOf } from "./transfers";
 
 const base: Transfer = {
   id: 1,
@@ -26,6 +26,7 @@ const base: Transfer = {
 const like = (changes: Partial<Transfer>): Transfer => ({ ...base, ...changes });
 
 test("a title says what goes where", () => {
+  expect(titleOf(like({ kind: "upload", target: "/" }))).toBe("Upload film.mkv to Files");
   expect(titleOf(base)).toBe("Copy film.mkv to video");
   expect(titleOf(like({ kind: "move", count: 1200 }))).toBe("Move 1,200 items to video");
   expect(titleOf(like({ target: "/" }))).toBe("Copy film.mkv to Files");
@@ -63,6 +64,23 @@ test("the time left goes by the last seconds", () => {
   expect(secondsLeft(base, [{ at: 0, bytes: 0 }, { at: 1000, bytes: gb }])).toBeUndefined();
   expect(secondsLeft(base, [{ at: 0, bytes: 0 }, { at: 4000, bytes: 2 * gb }])).toBe(12);
   expect(secondsLeft(base, [{ at: 0, bytes: gb }, { at: 4000, bytes: gb }])).toBeUndefined();
+});
+
+test("the time that is left doesn't jump around", () => {
+  const minutes = (count: number) => detailOf(base, count * 60).split(", ")[1];
+  expect(minutes(4)).toBe("4 minutes left");
+  expect(minutes(22)).toBe("20 minutes left");
+  expect(minutes(24)).toBe("25 minutes left");
+  expect(minutes(59)).toBe("1 hour left");
+});
+
+test("the speed is that of the last minute", () => {
+  let samples: Sample[] = [];
+  for (let second = 0; second <= 200; second++) samples = sampled(samples, { at: second * 1000, bytes: second });
+  expect(samples.at(-1)?.at).toBe(200_000);
+  expect(samples[0]?.at).toBe(140_000);
+  // Those that come quickly after each other don't push the others out.
+  expect(sampled([{ at: 0, bytes: 0 }, { at: 100, bytes: 1 }], { at: 1100, bytes: 9 })).toEqual([{ at: 0, bytes: 0 }, { at: 1100, bytes: 9 }]);
 });
 
 test("only those that go on are active", () => {

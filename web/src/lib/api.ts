@@ -1,4 +1,5 @@
 import type { Choice, Listing, Outcome, Problem, Sort, Transfer, TrashItem } from "./types";
+import type { NewUpload } from "./upload";
 
 /** Something the server refused, or `offline` when it didn't answer. */
 export class ApiError extends Error {
@@ -105,6 +106,48 @@ export async function clearTransfers(): Promise<void> {
   await post("/api/transfers/clear", {});
 }
 
+/** Where a browser gets the file at `path`, to show it. */
+export function contentsUrl(path: string): string {
+  return `/api/files?${new URLSearchParams({ path })}`;
+}
+
+/** The first `most` bytes, and whether there are more. */
+export async function readStart(path: string, most: number, signal: AbortSignal): Promise<{ bytes: Uint8Array; isPart: boolean }> {
+  const response = await request(contentsUrl(path), { headers: { Range: `bytes=0-${most - 1}` }, signal }).catch((error) => {
+    // An empty file has no first byte.
+    if (error instanceof ApiError && error.code === "bad_range") return undefined;
+    throw error;
+  });
+  if (!response) return { bytes: new Uint8Array(), isPart: false };
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const size = Number(response.headers.get("Content-Range")?.split("/")[1] ?? bytes.length);
+  return { bytes, isPart: size > bytes.length };
+}
+
+/** Where a browser downloads these. More than one file comes as a zip. */
+export async function prepareDownload(paths: string[]): Promise<string> {
+  const { id } = (await (await post("/api/downloads", { paths })).json()) as { id: string };
+  return `/api/downloads/${id}`;
+}
+
+export async function createUpload(upload: NewUpload, signal: AbortSignal): Promise<string> {
+  const response = await request("/api/uploads", { method: "POST", body: JSON.stringify(upload), signal });
+  return ((await response.json()) as { id: string }).id;
+}
+
+export async function sendPart(id: string, offset: number, bytes: ArrayBuffer, signal: AbortSignal): Promise<void> {
+  await request(`/api/uploads/${id}/parts?offset=${offset}`, { method: "POST", body: bytes, headers: { "Content-Type": "application/octet-stream" }, signal });
+}
+
+/** Gives the file its name, and returns its path. */
+export async function finishUpload(id: string): Promise<string> {
+  return changed(await post(`/api/uploads/${id}/finish`, {}));
+}
+
+export async function cancelUpload(id: string): Promise<void> {
+  await post(`/api/uploads/${id}/cancel`, {});
+}
+
 /** One part after the other. When the server doesn't take one, that and the rest failed. */
 async function inParts(
   all: string[],
@@ -137,13 +180,15 @@ function post(url: string, body: unknown): Promise<Response> {
 async function request(url: string, options: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, { ...options, headers: options.body ? { "Content-Type": "application/json" } : {} });
+    response = await fetch(url, { ...options, headers: options.headers ?? (options.body ? { "Content-Type": "application/json" } : {}) });
   } catch (error) {
     if (options.signal?.aborted) throw error;
     throw new ApiError("offline", "The server doesn't answer");
   }
   if (response.ok) return response;
   const problem = (await response.json().catch(() => ({}))) as { code?: string; detail?: string };
+  // Something in front of the server answered for it.
+  if (!problem.code && response.status >= 502) throw new ApiError("offline", "The server doesn't answer");
   // The windows are saved, so they are there again after logging in.
   if (problem.code === "logged_out") location.assign("/login");
   throw new ApiError(problem.code ?? "failed", problem.detail ?? "The server can't do this now");

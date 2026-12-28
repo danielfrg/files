@@ -9,6 +9,9 @@ export type Sample = { at: number; bytes: number };
 
 /** Before this, the speed says little. */
 const MIN_MS = 3000;
+/** The speed is that of the last minute: a disk or a network is never steady. */
+const SPEED_MS = 60_000;
+const SAMPLE_MS = 900;
 
 export function isActive({ status }: Transfer): boolean {
   return status === "waiting" || status === "running" || status === "stopping" || status === "asking";
@@ -16,7 +19,7 @@ export function isActive({ status }: Transfer): boolean {
 
 export function titleOf({ kind, name, count, target }: Transfer): string {
   if (kind === "erase") return `Delete ${formatCount(count)} for good`;
-  return `${kind === "copy" ? "Copy" : "Move"} ${count === 1 ? name : formatCount(count)} to ${nameOf(target)}`;
+  return `${{ copy: "Copy", move: "Move", upload: "Upload" }[kind]} ${count === 1 ? name : formatCount(count)} to ${nameOf(target)}`;
 }
 
 export function detailOf(transfer: Transfer, left?: number): string {
@@ -45,7 +48,7 @@ export function detailOf(transfer: Transfer, left?: number): string {
 
 function formatLeft(seconds: number): string {
   if (seconds < 60) return "less than a minute left";
-  const minutes = Math.round(seconds / 60);
+  const minutes = seconds < 600 ? Math.round(seconds / 60) : Math.round(seconds / 300) * 5;
   if (minutes < 60) return `${minutes} ${minutes === 1 ? "minute" : "minutes"} left`;
   const hours = Math.round(minutes / 60);
   return `${hours} ${hours === 1 ? "hour" : "hours"} left`;
@@ -60,6 +63,13 @@ export function fractionOf(transfer: Transfer): number | undefined {
   const { planned, total_files, total_bytes, done_bytes } = transfer;
   if (!planned || total_files === 0) return undefined;
   return Math.min(1, total_bytes > 0 ? done_bytes / total_bytes : handled(transfer) / total_files);
+}
+
+/** Adds `next`, in place of the last one when that came quickly after the one before. */
+export function sampled(samples: Sample[], next: Sample): Sample[] {
+  const [before, last] = samples.slice(-2);
+  const isQuick = before && last && last.at - before.at < SAMPLE_MS;
+  return [...(isQuick ? samples.slice(0, -1) : samples), next].filter(({ at }) => at >= next.at - SPEED_MS);
 }
 
 export function secondsLeft({ total_bytes, done_bytes }: Transfer, samples: Sample[]): number | undefined {

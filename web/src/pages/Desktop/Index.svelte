@@ -1,10 +1,12 @@
 <script lang="ts">
   import { Toast, ToastAction, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/svelte/toast";
-  import { type App, appOf, apps } from "../../desktop/apps";
+  import { type App, appOf, apps, launchers } from "../../desktop/apps";
   import Conflicts from "../../desktop/Conflicts.svelte";
   import Layout from "../../desktop/Layout.svelte";
+  import { isFromComputer } from "../../desktop/dropped";
   import { load, save } from "../../desktop/saved";
   import { transfers } from "../../desktop/transfers.svelte";
+  import { uploads } from "../../desktop/uploads.svelte";
   import TopBar from "../../desktop/TopBar.svelte";
   import Wallpaper from "../../desktop/Wallpaper.svelte";
   import Window, { type Drop } from "../../desktop/Window.svelte";
@@ -47,13 +49,27 @@
     windows = manager.change(windows, id, { state: place, box: before });
   }
 
+  /** Next to a folder, the browser would leave the desktop and open the file. */
+  function refuse(event: DragEvent) {
+    if (event.defaultPrevented || !event.dataTransfer || !isFromComputer(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "none";
+  }
+
   async function leave() {
     await logOut();
     location.assign("/login");
   }
 </script>
 
-<svelte:window onfocus={() => transfers.look()} />
+<svelte:window
+  onfocus={() => transfers.look()}
+  ondragover={refuse}
+  ondrop={refuse}
+  onbeforeunload={(event) => {
+    if (uploads.active.length > 0) event.preventDefault();
+  }}
+/>
 <svelte:head><title>Files</title></svelte:head>
 
 <Layout>
@@ -62,7 +78,7 @@
     <main bind:clientWidth={width} bind:clientHeight={height}>
       <Wallpaper />
       <ul>
-        {#each apps as app (app.id)}
+        {#each launchers as app (app.id)}
           <li>
             <button type="button" onclick={() => open(app)}>
               <span><app.icon /></span>

@@ -133,11 +133,11 @@ fn disposition(how: str, name: str) -> str {
         let byte = name.byte(i)
         let is_letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
         if is_letter || byte == '.' || byte == '-' || byte == '_' {
-            plain.push_byte(byte)
-            coded.push_byte(byte)
+            plain.push(name[i..i + 1])
+            coded.push(name[i..i + 1])
         } else {
             // One for each character, and not for each of its bytes.
-            if byte < 128 || byte >= 192 { plain.push_byte(if byte == ' ' { ' ' } else { '_' }) }
+            if byte < 128 || byte >= 192 { plain.push(if byte == ' ' { " " } else { "_" }) }
             coded.push("%")
             coded.push(std.text.to_hex([byte]))
         }

@@ -3,19 +3,34 @@
   import { Button } from "@ui-sdk/svelte/button";
   import { Checkbox, CheckboxIndicator } from "@ui-sdk/svelte/checkbox";
   import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/svelte/dialog";
-  import { nameOf, parent } from "../apps/files/history";
+  import { join, nameOf, parent } from "../apps/files/history";
   import { answerTransfer, type Detail, getTransfer } from "../lib/api";
   import { formatDate, formatSize } from "../lib/format";
   import type { Choice } from "../lib/types";
   import { failed } from "./notices";
   import { transfers } from "./transfers.svelte";
+  import { uploads } from "./uploads.svelte";
 
   let detail = $state.raw<Detail>();
   let isOpen = $state(false);
   let isForAll = $state(false);
   let isBusy = $state(false);
   const file = $derived(detail?.problems.find((problem) => problem.code === ""));
-  const others = $derived((detail?.transfer.conflicts ?? 1) - 1);
+  /** One question at a time. Those of the server come first. */
+  const upload = $derived(isOpen ? undefined : uploads.question);
+  /** The last one stays while the dialog closes. */
+  let lastUpload = $state.raw<typeof uploads.question>();
+  let isUpload = $state(false);
+  const others = $derived(isUpload ? (lastUpload?.others ?? 0) : (detail?.transfer.conflicts ?? 1) - 1);
+
+  $effect(() => {
+    if (upload) lastUpload = upload;
+    if (upload || isOpen) isUpload = !!upload;
+  });
+  $effect(() => {
+    void uploads.asking;
+    isForAll = false;
+  });
 
   $effect(() => {
     const id = transfers.asking;
@@ -42,7 +57,16 @@
     if (!isAsking) transfers.asking = undefined;
   }
 
+  function close() {
+    if (isUpload) uploads.asking = undefined;
+    else {
+      isOpen = false;
+      transfers.asking = undefined;
+    }
+  }
+
   async function answer(choice: Choice) {
+    if (isUpload) return uploads.answer(choice, isForAll);
     if (!detail || !file || isBusy) return;
     isBusy = true;
     try {
@@ -60,18 +84,22 @@
 
 <!-- Closing it answers nothing: the transfer waits in its window. -->
 <Dialog
-  bind:open={isOpen}
-  onOpenChange={(next) => {
-    if (!next) transfers.asking = undefined;
-  }}
+  bind:open={
+    () => isOpen || !!upload,
+    (next) => {
+      if (!next) close();
+    }
+  }
 >
   <DialogBackdrop />
   <DialogContent class="conflicts">
-    {#if file}
+    {const target = $derived(isUpload ? lastUpload && join(lastUpload.folder, lastUpload.name) : file?.target)}
+    {#if target}
       <div data-slot="stack">
-        <DialogTitle>{nameOf(file.target)} already exists</DialogTitle>
-        <DialogDescription>In {nameOf(parent(file.target))}</DialogDescription>
+        <DialogTitle>{nameOf(target)} already exists</DialogTitle>
+        <DialogDescription>In {nameOf(parent(target))}</DialogDescription>
       </div>
+      {#if file && !isUpload}
       <dl>
         <dt>Existing file</dt>
         <dd>{formatSize(file.there_size)}</dd>
@@ -80,6 +108,7 @@
         <dd>{formatSize(file.size)}</dd>
         <dd>{formatDate(file.modified)}</dd>
       </dl>
+      {/if}
       {#if others > 0}
         <label data-slot="label">
           <Checkbox bind:checked={isForAll}><CheckboxIndicator><Check aria-hidden="true" /></CheckboxIndicator></Checkbox>
