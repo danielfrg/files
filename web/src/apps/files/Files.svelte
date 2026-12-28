@@ -14,6 +14,7 @@
   import { formatCount, formatSize } from "../../lib/format";
   import type { Entry, Sort } from "../../lib/types";
   import { fileColumns } from "./columns";
+  import Details from "./Details.svelte";
   import { Folder } from "./folder.svelte";
   import FolderTree from "./FolderTree.svelte";
   import { asView, back, current, forward, type History, isIn, isName, join, nameOf, nextOn, parent, replace, trail, visit } from "./history";
@@ -45,6 +46,8 @@
   const namingAt = $derived(naming && !naming.isNew ? folder.entries.findIndex((entry) => entry?.name === naming?.name) : -1);
   const chosen = $derived([...selection.chosen].map((index) => folder.entries[index]));
   const only = $derived(chosen.length === 1 ? chosen[0] : undefined);
+  /** What has no column to show what is in it. */
+  const detailed = $derived(view.view === "columns" && !(only?.kind === "folder" && only.openable) ? only : undefined);
   /** Something is dragged over the empty folder. */
   let emptyTarget = $state<string>();
   /** The folder that was open before. */
@@ -118,19 +121,20 @@
   onDestroy(() => closeFolders());
 
   let root: HTMLElement;
-  let panes: HTMLElement;
+  let panes: HTMLElement | undefined;
 
   // The end is what one looks at.
   $effect(() => {
-    void columns;
-    panes.scrollLeft = panes.scrollWidth;
+    void [columns, detailed?.name];
+    // What is new has to be drawn first.
+    void tick().then(() => panes?.scrollTo({ left: panes.scrollWidth }));
   });
 
   /** What had the keyboard can be gone, like the list when a folder is empty. Then the contents get it. */
   async function keepKeyboard() {
     await tick();
     // It moves on with the open column.
-    const isBehind = document.activeElement?.closest("[data-pane]") && panes.contains(document.activeElement) && !document.activeElement.closest("[data-window-focus], input");
+    const isBehind = document.activeElement?.closest("[data-pane]") && panes?.contains(document.activeElement) && !document.activeElement.closest("[data-window-focus], input");
     if (!active || (document.activeElement !== document.body && !isBehind)) return;
     root.querySelector<HTMLElement>("[data-window-focus]")?.focus({ preventScroll: true });
   }
@@ -291,6 +295,7 @@
   function aim(event: Event | undefined) {
     if (!isFromPointer(event)) return;
     const target = event?.target as Element;
+    if (target.closest("[data-details]")) return;
     const at = target.closest<HTMLElement>("[data-pane]")?.dataset.pane ?? path;
     const index = target.closest("[role=listbox]") ? lists[at]?.pressedAt() : undefined;
     if (at === path) selection = forMenu(selection, index);
@@ -473,6 +478,7 @@
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="pane" data-pane={column.path} ondragend={keepKeyboard}>{@render pane(column.path, column.folder)}</div>
         {/each}
+        {#if detailed}<Details entry={detailed} />{/if}
       </div>
     </MenuArea>
   </div>
