@@ -49,7 +49,7 @@
           type="button"
           class={["window", { active: window.id === activeId, minimized: window.minimized }]}
           aria-current={window.id === activeId ? "true" : undefined}
-          title={window.title}
+          title={window.minimized ? `${window.title} (minimized)` : window.title}
           onclick={() => onchoose(window.id)}
           ondragenter={(event) => hold(event, window.id)}
           ondragleave={() => clearTimeout(holding)}
@@ -154,14 +154,22 @@
     font-size: var(--text-sm);
     text-align: start;
   }
-  .window:hover {
+  .window:not(.minimized) {
     background: color-mix(in oklab, var(--ink) 5%, transparent);
   }
-  .window.active {
+  .window:hover {
     background: color-mix(in oklab, var(--ink) 9%, transparent);
   }
+  .window.active {
+    background: color-mix(in oklab, var(--ink) 14%, transparent);
+  }
+  /* No color and nothing behind it: it isn't on the desktop. */
   .window.minimized {
     color: var(--muted);
+  }
+  .window.minimized > :global(svg) {
+    opacity: 0.55;
+    fill: var(--muted);
   }
   .title {
     overflow: hidden;

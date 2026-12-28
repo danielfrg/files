@@ -145,7 +145,7 @@
   onfocusin={onfocus}
 >
   <div class="bar" data-window-bar={hasBar ? undefined : ""}>
-    <h2 id={`window-${window.id}`}>{window.title}</h2>
+    <Button data-variant="ghost" aria-label="Close" title="Close" onclick={onclose}><X aria-hidden="true" /></Button>
     <Button data-variant="ghost" aria-label="Minimize" title="Minimize" onclick={onminimize}><Minus aria-hidden="true" /></Button>
     {#if !fullScreen}
       <Button
@@ -157,7 +157,7 @@
         {#if isMaximized}<Copy aria-hidden="true" />{:else}<Square aria-hidden="true" />{/if}
       </Button>
     {/if}
-    <Button data-variant="ghost" aria-label="Close" title="Close" onclick={onclose}><X aria-hidden="true" /></Button>
+    <h2 id={`window-${window.id}`}>{window.title}</h2>
   </div>
   <div class="content">{@render children()}</div>
   {#if !fullScreen && !isMaximized}
@@ -195,7 +195,7 @@
     flex: none;
     align-items: center;
     height: 48px;
-    padding-inline: var(--space-4) 9px;
+    padding-inline: 9px var(--space-4);
   }
   section :global([data-window-bar]) {
     touch-action: none;
@@ -206,8 +206,8 @@
     position: absolute;
     z-index: 1;
     top: 0;
-    right: 0;
-    padding-inline-start: 0;
+    left: 0;
+    padding-inline-end: 0;
   }
   .own h2 {
     position: absolute;
@@ -233,6 +233,7 @@
   }
   h2 {
     flex: 1;
+    margin-inline-start: var(--space-2);
     overflow: hidden;
     color: var(--muted);
     font-size: var(--text-md);

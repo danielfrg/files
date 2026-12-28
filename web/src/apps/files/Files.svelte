@@ -489,6 +489,7 @@
     }}
   />
   <div class="tools" data-window-bar>
+    <span class="buttons"></span>
     <Button data-variant="ghost" aria-label="Back" title="Back" disabled={view.history.index === 0} onclick={() => go(back(view.history))}>
       <ArrowLeft aria-hidden="true" />
     </Button>
@@ -513,7 +514,6 @@
       <SegmentedControlItem value="grid" aria-label="Grid" title="Grid"><LayoutGrid aria-hidden="true" /></SegmentedControlItem>
       <SegmentedControlItem value="columns" aria-label="Columns" title="Columns"><Columns3 aria-hidden="true" /></SegmentedControlItem>
     </SegmentedControl>
-    <span class="buttons"></span>
   </div>
   <div class="body">
     <Places {path} onvisit={(to) => go(visit(view.history, to))} ontrash={() => openWindow("trash", null)} />
@@ -572,7 +572,7 @@
   /* Where the window has its buttons. */
   .buttons {
     flex: none;
-    width: calc(var(--window-buttons) + var(--space-1));
+    width: calc(var(--window-buttons) + var(--space-3));
   }
   .tools :global([data-slot="segmented-control"]) {
     height: var(--size-sm);
@@ -645,6 +645,9 @@
     }
   }
   @media (pointer: coarse) {
+    .tools {
+      padding-top: 4px;
+    }
     .tools > :global(:is([data-slot="button"], [data-slot="menu-trigger"])) {
       width: var(--size-lg);
       height: var(--size-lg);
