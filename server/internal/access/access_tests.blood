@@ -70,11 +70,13 @@ test "copying needs to read there and to write here, and moving to write at both
 test "what was deleted is known and comes back by where it was" {
     provide { std.sys.Host } {
         with_root { root =>
-            for (path, sees, expected) in [
-                ("/open/gone/a", true, "ok"), ("/open/kept/x", true, "NotYours"), ("/secret/x", false, "NotFound"), ("/open/way/x", false, "NotFound"),
-                ("/gone", false, "NotYours"), ("/gone/a", false, "NotFound"),
+            for (path, place, sees, expected) in [
+                ("/open/gone/a", "/open/gone/a", true, "ok"), ("/open/kept/x", "/open/kept/x", true, "NotYours"), ("/secret/x", "/secret/x", false, "NotFound"),
+                ("/open/way/x", "/secret/x", false, "NotFound"), ("/gone", "/gone", false, "NotYours"), ("/gone/a", "/gone/a", false, "NotFound"),
+                // The link is gone, or somebody deleted it before this was known.
+                ("/open/link/x", "/secret/x", false, "ok"), ("/open/old", "", false, "ok"),
             ] {
-                assert "$path ${sees_deleted(root, max(), path)}" == "$path $sees"
+                assert "$path ${sees_deleted(root, max(), path, place)}" == "$path $sees"
                 assert "$path ${said(try check_restore(root, max(), path))}" == "$path $expected"
             }
         }?

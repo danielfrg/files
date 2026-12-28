@@ -111,6 +111,9 @@ fn add(mut run: Run, mut plan: Plan, source: str, target: str, is_new: bool)
     needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { Halt } {
     run.current = last_name(source)
     tick(mut run)?
+    if (try files.access.check_step(run.root, run.who, run.is_move(), source, if is_new { "" } else { target })) is .Err(e) {
+        return push_failed(run, mut plan, source, target, e)?
+    }
     let found = match try look(run.root, source) {
         .Ok(stat) => stat,
         .Err(e) => return push_failed(run, mut plan, source, target, e)?,

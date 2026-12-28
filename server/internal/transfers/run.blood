@@ -28,6 +28,7 @@ struct Failure { seq: i64, error: str }
 
 struct Run {
     root: str,
+    who: files.permissions.Access,
     job: Job,
     /// The server stopped in the middle of it.
     is_resumed: bool,
@@ -77,7 +78,7 @@ fn go(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql
         UPDATE transfers SET status = 'running', starts = starts + 1 WHERE id = $id AND status IN ('waiting', 'running')
     """.exec() catch { _ => fail .Storage }
     if claimed == 0 { return }
-    let run = Run { root: root.clone(), job, is_resumed, saved_at: std.sys.Clock.now(), current: "", failures: [] }
+    let run = Run { root: root.clone(), who, job, is_resumed, saved_at: std.sys.Clock.now(), current: "", failures: [] }
     if run.job.planned == 0 {
         if !plan(mut run)? { return }
         run.is_resumed = false
@@ -200,6 +201,11 @@ fn try_step(mut run: Run, item: Item) -> Result<Step, files.paths.Error>
 /// When `halted` is set, the error means nothing.
 fn step(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { files.paths.Error } {
+    if item.kind != "erase" && (try files.access.check_step(run.root, run.who, run.is_move(), item.source, item.target)) is .Err(e) {
+        // A folder that is gone already doesn't have to go.
+        if item.kind == "leave" { return .Done }
+        fail e
+    }
     match item.kind {
         "folder" => {
             make_folder(run.root, item.target)?

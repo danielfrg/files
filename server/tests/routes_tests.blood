@@ -41,8 +41,10 @@ layer TestAccounts: files.services.Accounts {
         if username == "max" { fail .Invalid { message: "There is already a user with this name" } }
         3
     }
-    fn change_user(id: i64, _role: str, _folders: [files.permissions.Grant]) fails { files.accounts.Error } { if id == 1 { fail .LastAdmin } }
-    fn set_password(_id: i64, password: str) fails { files.accounts.Error } { if password == "short" { fail .Invalid { message: "Too short" } } }
+    fn change_user(id: i64, _role: str, _folders: [files.permissions.Grant], password: Option<str>) fails { files.accounts.Error } {
+        if id == 1 { fail .LastAdmin }
+        if password == .Some("short") { fail .Invalid { message: "Too short" } }
+    }
     fn remove_user(id: i64) fails { files.accounts.Error } { if id != 2 { fail .NotFound } }
     fn tokens(who: files.permissions.Access) -> Vec<files.accounts.Token> fails { files.accounts.Error } {
         [files.accounts.Token { id: 4, name: "backup", username: who.username.clone(), folders: [], created: 1, expires: 0, used: 0 }]
@@ -89,7 +91,7 @@ layer TestFiles: files.services.Files {
     }
     fn find(_who: files.permissions.Access, _query: files.search.Query) -> files.search.Results fails { files.paths.Error } { fail .Failed }
     fn describe(_who: files.permissions.Access, _path: str) -> files.search.Properties fails { files.paths.Error } { fail .Failed }
-    fn place_to_give(path: str) -> str fails { files.paths.Error } { if path == "bad" { fail .Bad } else { path.clone() } }
+    fn place_to_give(_who: files.permissions.Access, path: str) -> str fails { files.paths.Error } { if path == "bad" { fail .Bad } else { path.clone() } }
 }
 
 /// Has one film in it. `/gone` and `bad` go wrong.
@@ -454,6 +456,7 @@ test "a token is for the API, and not for pages" {
         assert wrong.status == 401
         assert wrong.header("WWW-Authenticate") == .Some("Bearer")
         assert body_of(wrong).contains(r#""code":"bad_token""#)
+        assert http.call(.Get, "/api/status", "${SESSION}Authorization: Bearer\r\n").status == 401
         assert http.call(.Get, "/api/status", "${SESSION}Authorization: Basic YTpi\r\n").status == 200
         let foreign = "${TOKEN}${JSON}Host: files.example.com\r\nOrigin: https://example.com\r\n"
         assert http.call(.Post, "/api/folders", foreign, r#"{"path":"/new"}"#).status == 403

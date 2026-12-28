@@ -21,9 +21,9 @@ test "a member has the folders they were given" {
         let max = two()?
         let access = user_of(log_in("max", PASSWORD)?)?
         assert access == .Some(files.permissions.Access { user_id: max, username: "Max", role: "member", token_id: 0, token: "", limits: [[grant("/shows", false)]] })
-        change_user(max, "member", [grant("/a", false), grant("/b", true), grant("/a", true)])?
+        change_user(max, "member", [grant("/a", false), grant("/b", true), grant("/a", true)], .None)?
         assert users()?[1].folders == [grant("/b", true), grant("/a", true)]
-        change_user(max, "admin", [])?
+        change_user(max, "admin", [], .None)?
         assert user_of(log_in("max", PASSWORD)?)?.map({ move a => a.has_everything() }) == .Some(true)
     }
 }
@@ -43,11 +43,11 @@ test "the last admin stays" {
     provide { Fresh } {
         let max = two()?
         assert failure(try remove_user(1)) == "LastAdmin"
-        assert failure(try change_user(1, "member", [])) == "LastAdmin"
+        assert failure(try change_user(1, "member", [], .None)) == "LastAdmin"
         assert failure(try remove_user(9)) == "NotFound"
-        assert failure(try change_user(9, "member", [])) == "NotFound"
+        assert failure(try change_user(9, "member", [], .None)) == "NotFound"
         assert refusal("ada", PASSWORD) == ""
-        change_user(max, "admin", [])?
+        change_user(max, "admin", [], .None)?
         remove_user(1)?
         assert failure(try remove_user(max)) == "LastAdmin"
     }
@@ -83,10 +83,13 @@ test "another password ends all sessions and tokens but the one that asks" {
         assert refusal("ada", PASSWORD) == "WrongLogin"
         assert refusal("ada", OTHER) == ""
         let session = log_in("max", PASSWORD)?
-        set_password(max, OTHER)?
+        assert failure(try change_user(max, "nobody", [], .Some(OTHER))) == "Invalid"
+        assert failure(try change_user(max, "member", [], .Some("short"))) == "Invalid"
+        assert user_of(session)?.is_some()
+        change_user(max, "member", [], .Some(OTHER))?
         assert user_of(session)?.is_none()
         assert refusal("max", OTHER) == ""
-        assert failure(try set_password(9, OTHER)) == "NotFound"
+        assert failure(try change_user(9, "member", [], .Some(OTHER))) == "NotFound"
     }
 }
 
@@ -109,7 +112,7 @@ test "a token is limited by its folders and by its user, at any time" {
         assert held.may(.Read, "/shows/a")
         assert !held.may(.Write, "/shows/a")
         assert !held.may(.Read, "/other")
-        change_user(max, "member", [grant("/other", true)])?
+        change_user(max, "member", [grant("/other", true)], .None)?
         let .Some(later) = holder_of(token)? else { return std.r#test.fail_msg("no token") }
         assert later.may(.Write, "/other") && !later.may(.Read, "/shows")
         assert rights_of("Max", 1)? == .Some(later)
@@ -138,6 +141,8 @@ test "a token ends when it should, and when it is removed" {
         remove_token(as_ada(), 2)?
         assert holder_of(long)?.is_none()
         assert failure(try remove_token(as_ada(), 2)) == "NotFound"
+        assert failure(try add_token(as_ada(), new)) == "Invalid"
+        new.expires = 9_000_000_000_000_000
         assert failure(try add_token(as_ada(), new)) == "Invalid"
         assert failure(try add_token(as_ada(), a_token([]))) == "Invalid"
     }

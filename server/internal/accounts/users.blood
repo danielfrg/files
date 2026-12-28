@@ -41,15 +41,21 @@ pub fn add_user(username: str, password: str, role: str, folders: [files.permiss
     """.scalar<i64>() catch { e => fail storage(e) }
 }
 
-/// Another role and other folders count from the next request on.
-pub fn change_user(id: i64, role: str, folders: [files.permissions.Grant]) needs { sql.Db } fails { Error } {
+/// Another role and other folders count from the next request on. With another password, their sessions and tokens end.
+pub fn change_user(id: i64, role: str, folders: [files.permissions.Grant], password: Option<str>) needs { sql.Db, std.sys.Random } fails { Error } {
     check_role(role)?
     let given = written(folders)?
+    let hashed = ""
+    if password is .Some(new) {
+        check_password(new)?
+        hashed = hash_password(new)?
+    }
     let changed = sql"""
-        UPDATE users SET role = $role, folders = $given
+        UPDATE users SET role = $role, folders = $given, password = CASE $hashed WHEN '' THEN password ELSE $hashed END
         WHERE id = $id AND ($role = 'admin' OR role <> 'admin' OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)
     """.exec() catch { e => fail storage(e) }
     if changed == 0 { fail missing_or_last(id)? }
+    if !hashed.is_empty() { end_all(id, "")? }
 }
 
 /// Removes the user, their sessions and their tokens.
@@ -58,16 +64,14 @@ pub fn remove_user(id: i64) needs { sql.Db } fails { Error } {
         SELECT count(*) FROM users WHERE id = $id AND (role <> 'admin' OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)
     """.scalar<i64>() catch { e => fail storage(e) }
     if others == 0 { fail missing_or_last(id)? }
+    // Somebody else can get the name later. Waiting transfers fail then, and the parts of uploads are cleared away.
+    let _ = sql"UPDATE transfers SET username = '' WHERE username = (SELECT username FROM users WHERE id = $id)".exec() catch { e => fail storage(e) }
+    let _ = sql"UPDATE uploads SET username = '' WHERE username = (SELECT username FROM users WHERE id = $id)".exec() catch { e => fail storage(e) }
     end_all(id, "")?
     let removed = sql"""
         DELETE FROM users WHERE id = $id AND (role <> 'admin' OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)
     """.exec() catch { e => fail storage(e) }
     if removed == 0 { fail missing_or_last(id)? }
-}
-
-/// Gives a user another password, and ends their sessions and tokens.
-pub fn set_password(id: i64, password: str) needs { sql.Db, std.sys.Random } fails { Error } {
-    replace_password(id, password, "")?
 }
 
 /// Changes one's own password. The session with the token `session` goes on, and all others and the tokens end.

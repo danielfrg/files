@@ -60,7 +60,7 @@ pub fn list(root: str, who: files.permissions.Access, query: Query) -> Listing n
         found.push(look(top, who, folder, item))
     }
     for bytes in listed.invalid {
-        if !who.may(.Read, files.access.from_root(top, folder)) { break }
+        if !who.may(.Read, files.access.at_of(who, top, folder)) { break }
         // There is no way to ask for this name, so it is only shown.
         let name = std.text.from_utf8_lossy(bytes)
         found.push(Found { key: std.text.lower(name), place: "", entry: Entry { name, kind: "other", size: 0, modified: 0, openable: false } })

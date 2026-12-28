@@ -5,7 +5,7 @@
 namespace files.mcp
 
 pub const CURRENT: str = "2026-07-28"
-const OLDER: [str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"]
+const OLDER: [str; 2] = ["2025-11-25", "2025-06-18"]
 const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
 
 const PARSE_ERROR: i64 = -32700
@@ -57,6 +57,9 @@ pub fn read(bytes: [u8], headers: Headers, about: About) -> Message {
         if headers.version != .Some(said.clone()) { return failed(400, id, HEADER_MISMATCH, "Header mismatch: MCP-Protocol-Version isn't the version in the body") }
         if said != CURRENT { return unsupported(id, said) }
         if headers.method != .Some(method.clone()) { return failed(400, id, HEADER_MISMATCH, "Header mismatch: Mcp-Method isn't the method in the body") }
+        let meta: Option<view std.json.Value> = if params is .Some(p) { p.get_view("_meta") } else { .None }
+        let can: Option<view std.json.Value> = if meta is .Some(m) { m.get_view("io.modelcontextprotocol/clientCapabilities") } else { .None }
+        if !(can is .Some(all) && all.is_object()) { return failed(400, id, INVALID_PARAMS, "clientCapabilities is missing in _meta") }
         if method == "tools/call" {
             let name = params_text(params, "name")
             if name.is_none() || decoded(headers.name) != name { return failed(400, id, HEADER_MISMATCH, "Header mismatch: Mcp-Name isn't the name in the body") }

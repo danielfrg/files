@@ -5,6 +5,8 @@ const MAX_TEXT: u64 = 1_048_576
 const MAX_PATHS: u64 = 10_000
 const MAX_TRASHED: u64 = 100
 const MAX_LISTED: u64 = 1000
+/// The server sends at most 4 MB.
+const MAX_ANSWER: u64 = 3_900_000
 
 /// What a tool says.
 struct Said { texts: Vec<str>, is_error: bool }
@@ -103,6 +105,10 @@ fn call(who: files.permissions.Access, name: str, arguments: std.json.Value) -> 
     for tool in tools() { if tool.name == name { found = true } }
     if !found { return .None }
     let texts = run(who, name, arguments) catch { e => return .Some(Said { texts: [e.text.clone()], is_error: true }) }
+    // Some signs take six times as much in JSON.
+    let size = 0u64
+    for text in texts { size += std.json.encode(text).len() }
+    if size > MAX_ANSWER { return .Some(Said { texts: ["The answer is too large: ask for less with limit"], is_error: true }) }
     .Some(Said { texts, is_error: false })
 }
 

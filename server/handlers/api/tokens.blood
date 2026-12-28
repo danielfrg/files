@@ -20,7 +20,7 @@ pub fn index(req: http.Request) -> http.Response needs { files.services.Accounts
 
 pub fn create(req: http.Request, input: NewToken) -> http.Response needs { files.services.Accounts, files.services.Files } {
     let who = files.handlers.person(req) catch { e => return e.answer }
-    let folders = files.handlers.api.users.really(input.folders) catch { e => return files.handlers.of_path(e) }
+    let folders = files.handlers.api.users.really(who, input.folders) catch { e => return files.handlers.of_path(e) }
     let new = files.accounts.NewToken { name: input.name.clone(), folders, expires: input.expires ?? 0 }
     let token = files.services.Accounts.add_token(who, new) catch { e => return files.handlers.of_account(e) }
     http.Response.json(201, Made { token }).with_header("Cache-Control", "no-store")

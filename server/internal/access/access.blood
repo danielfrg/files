@@ -3,9 +3,57 @@
 namespace files.access
 
 /// Where `path` really is, seen from the root and with its links followed. It exists.
-pub fn place_of(root: str, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+pub fn place_of(root: str, who: files.permissions.Access, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
     let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
-    from_root(top, files.paths.real(root, path)?)
+    at_of(who, top, files.paths.real(root, path)?)
+}
+
+/// The same for what is at `path` itself, which can be a link. Its folder exists.
+fn entry_of(root: str, who: files.permissions.Access, path: str) -> (str, str) needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(path)?
+    let at = place_of(root, who, folder)?
+    let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+    (at, name_in(who, top, at, name))
+}
+
+/// Where the real path `place` is, seen from `top`, with the names that the folders of `who` have.
+pub fn at_of(who: files.permissions.Access, top: str, place: str) -> str needs { std.sys.Fs } {
+    let plain = from_root(top, place)
+    if plain == "/" || who.has_everything() { return plain }
+    let at = "/"
+    let names = plain[1..plain.len()].clone()
+    for name in names.split("/") { at = files.paths.join(at, name_in(who, top, at, name)) }
+    at
+}
+
+/// `name` in the folder `at`, or what a folder of `who` calls the same thing. Some disks know one thing by more than one name,
+/// like with an accent that is a letter of its own. `permissions` only knows that for `a` and `A`.
+fn name_in(who: files.permissions.Access, top: str, at: str, name: str) -> str needs { std.sys.Fs } {
+    let depth = 1u64
+    if at != "/" { for i in 0..at.len() { if at.byte(i) == '/' { depth += 1 } } }
+    let low = std.text.lower(at)
+    let folder = if at == "/" { top.clone() } else if top == "/" { at.clone() } else { "$top$at" }
+    for limit in who.limits {
+        for grant in limit {
+            if !files.paths.is_inside(low, std.text.lower(grant.path)) { continue }
+            let next = ""
+            let i = 0u64
+            for part in grant.path.split("/") {
+                if i == depth { next = part.clone() }
+                i += 1
+            }
+            if next.is_empty() || next == name || (is_plain(next) && is_plain(name)) { continue }
+            if (try std.sys.Fs.stat(files.paths.join(folder, name))) is .Ok(one) && (try std.sys.Fs.stat(files.paths.join(folder, next))) is .Ok(other) {
+                if one.file_id() is .Some(a) && other.file_id() is .Some(b) && a == b { return next }
+            }
+        }
+    }
+    name.clone()
+}
+
+fn is_plain(name: str) -> bool {
+    for i in 0..name.len() { if name.byte(i) >= 128 { return false } }
+    true
 }
 
 /// `place` is in `top`, and both are real paths.
@@ -16,74 +64,81 @@ pub fn from_root(top: str, place: str) -> str {
 
 /// Whether `who` may know of `place`, a real path in `top`: because they may read it, or because it leads to something
 /// they may read.
-pub fn sees(who: files.permissions.Access, top: str, place: str) -> bool {
-    let at = from_root(top, place)
+pub fn sees(who: files.permissions.Access, top: str, place: str) -> bool needs { std.sys.Fs } {
+    let at = at_of(who, top, place)
     who.may(.Read, at) || who.leads(at)
 }
 
-/// Where a folder that is given to somebody really is. One that isn't there yet can be given too.
-pub fn place_to_give(root: str, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
-    future_place_of(root, files.paths.clean(path)?)?
+/// Where a folder that `who` gives to somebody really is. One that isn't there yet can be given too. Where a link leads is
+/// only for those who may know of that place.
+pub fn place_to_give(root: str, who: files.permissions.Access, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+    let clean = files.paths.clean(path)?
+    let place = future_place_of(root, who, clean) catch { e => fail hide(who, clean, e) }
+    if !who.may(.Read, place) && !who.leads(place) { fail .NotFound }
+    place
 }
 
 /// Where it would be, when some of its folders don't exist any more.
-fn future_place_of(root: str, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
-    match try place_of(root, path) {
+fn future_place_of(root: str, who: files.permissions.Access, path: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+    match try place_of(root, who, path) {
         .Ok(place) => return place,
         .Err(e) => if e != .NotFound || path == "/" { fail e }
     }
     let (folder, name) = files.paths.split(path)?
-    files.paths.join(future_place_of(root, folder)?, name)
+    files.paths.join(future_place_of(root, who, folder)?, name)
 }
 
 /// Fails unless `who` may read what `path` leads to.
 pub fn check_read(root: str, who: files.permissions.Access, path: str) needs { std.sys.Fs } fails { files.paths.Error } {
     if who.has_everything() { return }
-    let place = place_of(root, path) catch { e => fail hide(who, path, e) }
+    let place = place_of(root, who, path) catch { e => fail hide(who, path, e) }
     if !who.may(.Read, place) { fail .NotFound }
 }
 
 /// Fails unless `who` may read what is at `path` itself, which can be a link.
 pub fn check_entry(root: str, who: files.permissions.Access, path: str) needs { std.sys.Fs } fails { files.paths.Error } {
     if who.has_everything() { return }
-    let (folder, name) = files.paths.split(path)?
-    let at = place_of(root, folder) catch { e => fail hide(who, path, e) }
+    let _parts = files.paths.split(path)?
+    let (at, name) = entry_of(root, who, path) catch { e => fail hide(who, path, e) }
     if !who.may(.Read, files.paths.join(at, name)) { fail .NotFound }
 }
 
 /// Fails unless `who` may make, rename, replace or take away what is at `path`, with all that is in it.
 pub fn check_change(root: str, who: files.permissions.Access, path: str) needs { std.sys.Fs } fails { files.paths.Error } {
     if who.has_everything() { return }
-    let (folder, name) = files.paths.split(path)?
-    let at = place_of(root, folder) catch { e => fail hide(who, path, e) }
+    let _parts = files.paths.split(path)?
+    let (at, name) = entry_of(root, who, path) catch { e => fail hide(who, path, e) }
     check_change_in(who, at, name)?
 }
 
 /// The same, for something that comes back to folders that may be gone.
 pub fn check_restore(root: str, who: files.permissions.Access, path: str) needs { std.sys.Fs } fails { files.paths.Error } {
     if who.has_everything() { return }
-    let (folder, name) = files.paths.split(path)?
-    let at = future_place_of(root, folder) catch { e => fail hide(who, path, e) }
-    check_change_in(who, at, name)?
+    let place = future_place_of(root, who, files.paths.split(path)?.0) catch { e => fail hide(who, path, e) }
+    let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+    check_change_in(who, place, name_in(who, top, place, files.paths.split(path)?.1))?
 }
 
 /// Whether `who` may know of something that was at `path`.
-pub fn sees_deleted(root: str, who: files.permissions.Access, path: str) -> bool needs { std.sys.Fs } {
+/// `place` is where it really was then. What `path` leads to can be another place by now.
+pub fn sees_deleted(root: str, who: files.permissions.Access, path: str, place: str) -> bool needs { std.sys.Fs } {
     if who.has_everything() { return true }
-    let place = try future_place_of(root, path)
-    place is .Ok(at) && who.may(.Read, at)
+    if place.is_empty() || !who.may(.Read, place) { return false }
+    let now = try future_place_of(root, who, path)
+    now is .Ok(at) && who.may(.Read, at)
 }
 
 /// Fails unless `who` may copy or move `sources` into the folder `target`.
 pub fn check_transfer(root: str, who: files.permissions.Access, is_move: bool, sources: [str], target: str)
     needs { std.sys.Fs } fails { files.paths.Error } {
     if who.has_everything() { return }
-    let to = place_of(root, target) catch { e => fail hide(who, target, e) }
+    let to = place_of(root, who, target) catch { e => fail hide(who, target, e) }
     if !who.may(.Read, to) && !who.leads(to) { fail .NotFound }
     if !who.may(.Write, to) { fail .NotYours }
+    let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
     for source in sources {
         if is_move { check_change(root, who, source)? } else { check_entry(root, who, source)? }
-        let (_folder, name) = files.paths.split(source)?
+        let name = name_in(who, top, to, files.paths.split(source)?.1)
         // A folder is put together with one that has its name, and there can be something in that.
         check_change_in(who, to, name)?
     }
@@ -93,10 +148,18 @@ pub fn check_transfer(root: str, who: files.permissions.Access, is_move: bool, s
 pub fn check_later(root: str, who: files.permissions.Access, is_move: bool, source: str, target: str)
     needs { std.sys.Fs } fails { files.paths.Error } {
     let (folder, name) = files.paths.split(source)?
-    let from = files.paths.join(future_place_of(root, folder)?, name)
-    let to = future_place_of(root, target)?
-    let may_take = if is_move { who.may(.Write, future_place_of(root, folder)?) && who.may_change(from) } else { who.may(.Read, from) }
+    let from = files.paths.join(future_place_of(root, who, folder)?, name)
+    let to = future_place_of(root, who, target)?
+    let may_take = if is_move { who.may(.Write, future_place_of(root, who, folder)?) && who.may_change(from) } else { who.may(.Read, from) }
     if !may_take || !who.may(.Write, to) || !who.may_change(files.paths.join(to, name)) { fail .NotYours }
+}
+
+/// Fails unless `who` may do one step of a transfer now. The folders that lead there can be other ones than when it was planned.
+/// `target` is empty when it isn't known yet.
+pub fn check_step(root: str, who: files.permissions.Access, is_move: bool, source: str, target: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    if who.has_everything() { return }
+    if is_move { check_change(root, who, source)? } else { check_entry(root, who, source)? }
+    if !target.is_empty() { check_change(root, who, target)? }
 }
 
 fn check_change_in(who: files.permissions.Access, at: str, name: str) fails { files.paths.Error } {
@@ -111,5 +174,7 @@ fn check_change_in(who: files.permissions.Access, at: str, name: str) fails { fi
 /// What went wrong can say something about what is there, so only those get to know it who may read there.
 pub fn hide(who: files.permissions.Access, path: str, error: files.paths.Error) -> files.paths.Error {
     let clean = files.paths.clean(path) catch { e => return e }
+    // It could be behind a link.
+    if error == .NotAllowed && !who.has_everything() { return .NotFound }
     if who.may(.Read, clean) { error } else { .NotFound }
 }

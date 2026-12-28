@@ -73,7 +73,7 @@ pub fn describe(root: str, who: files.permissions.Access, path: str) -> Properti
     let stat = std.sys.Fs.stat(first.place) catch { e => fail files.paths.from_io(e) }
     let about = Properties {
         path: first.path.clone(), kind: word(stat.kind), size: size_of(stat), modified: stat.modified.ns / 1_000_000,
-        writable: who.may(.Write, files.access.from_root(top, first.place)), files: 0, folders: 0, complete: true,
+        writable: who.may(.Write, files.access.at_of(who, top, first.place)), files: 0, folders: 0, complete: true,
     }
     if !(stat.kind is .Dir) { return about }
     let until = std.sys.Clock.now() + MOST_NS

@@ -68,9 +68,10 @@ pub fn admin(req: http.Request) -> files.permissions.Access needs { files.servic
 /// The one in `Authorization: Bearer ...`.
 pub fn token_in(req: http.Request) -> Option<str> {
     let header = req.header("Authorization") ?? return .None
-    let space = header.find(" ") ?? return .None
+    let space = header.find(" ") ?? header.len()
     if std.text.lower(header[0..space]) != "bearer" { return .None }
-    .Some(header[space + 1..header.len()].trim().clone())
+    // Also when it is empty: whoever forgot it didn't mean the session.
+    .Some(header[space..header.len()].trim().clone())
 }
 
 fn bad_token() -> http.Response {

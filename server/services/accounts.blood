@@ -12,8 +12,7 @@ pub shareable service Accounts {
     fn change_password(who: files.permissions.Access, session: str, current: str, password: str) fails { files.accounts.Error }
     fn users() -> Vec<files.accounts.User> fails { files.accounts.Error }
     fn add_user(username: str, password: str, role: str, folders: [files.permissions.Grant]) -> i64 fails { files.accounts.Error }
-    fn change_user(id: i64, role: str, folders: [files.permissions.Grant]) fails { files.accounts.Error }
-    fn set_password(id: i64, password: str) fails { files.accounts.Error }
+    fn change_user(id: i64, role: str, folders: [files.permissions.Grant], password: Option<str>) fails { files.accounts.Error }
     fn remove_user(id: i64) fails { files.accounts.Error }
     fn tokens(who: files.permissions.Access) -> Vec<files.accounts.Token> fails { files.accounts.Error }
     fn add_token(who: files.permissions.Access, new: files.accounts.NewToken) -> str fails { files.accounts.Error }
@@ -43,11 +42,8 @@ pub layer Accounts.Live: Accounts
     fn add_user(username: str, password: str, role: str, folders: [files.permissions.Grant]) -> i64 fails { files.accounts.Error } {
         provide { files.database.Shared } { files.accounts.add_user(username, password, role, folders)? }
     }
-    fn change_user(id: i64, role: str, folders: [files.permissions.Grant]) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.change_user(id, role, folders)? }
-    }
-    fn set_password(id: i64, password: str) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.set_password(id, password)? }
+    fn change_user(id: i64, role: str, folders: [files.permissions.Grant], password: Option<str>) fails { files.accounts.Error } {
+        provide { files.database.Shared } { files.accounts.change_user(id, role, folders, password)? }
     }
     fn remove_user(id: i64) fails { files.accounts.Error } {
         provide { files.database.Shared } { files.accounts.remove_user(id)? }

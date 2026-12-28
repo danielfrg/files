@@ -24,6 +24,9 @@ pub struct Trashed {
     total: i64,
 }
 
+@derive(sql.Row)
+struct Kept { id: str, path: str, place: str }
+
 /// What became of one of the things that should go to the trash, or come back.
 pub struct Moved {
     /// Empty when it didn't get to the trash.
@@ -36,10 +39,13 @@ pub struct Moved {
 pub fn put(root: str, paths: [str], username: str) -> Vec<Moved>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } {
     let items: Vec<Item> = []
+    let places: Vec<str> = []
     let moved: Vec<Moved> = []
     for path in paths {
         match try prepare(root, path, username) {
-            .Ok(item) => {
+            .Ok(found) => {
+                let (item, at) = move found
+                places.push(at)
                 moved.push(Moved { id: item.id.clone(), path: path.clone(), error: .None })
                 items.push(item)
             }
@@ -48,7 +54,7 @@ pub fn put(root: str, paths: [str], username: str) -> Vec<Moved>
     }
     // First all the rows: something in the trash that nobody knows of would be lost. In one statement, because each
     // is written to the disk before the next.
-    let is_known = (try add(items)) is .Ok(_)
+    let is_known = (try add(items, places)) is .Ok(_)
     let forgotten: Vec<str> = []
     let next = 0u64
     for i in 0..moved.len() {
@@ -88,8 +94,8 @@ pub fn put_as(root: str, who: files.permissions.Access, paths: [str]) -> Vec<Mov
     moved
 }
 
-/// Looks at what is at `path`, and makes a place for it in the trash.
-fn prepare(root: str, path: str, username: str) -> Item
+/// Looks at what is at `path`, and makes a place for it in the trash. Also returns where it really is.
+fn prepare(root: str, path: str, username: str) -> (Item, str)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { files.paths.Error } {
     let clean = files.paths.clean(path)?
     let (folder, name) = files.paths.split(clean)?
@@ -97,11 +103,13 @@ fn prepare(root: str, path: str, username: str) -> Item
     let stat = files.paths.in_folder(root, folder) { place =>
         std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) }
     }?
+    let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+    let at = files.paths.join(files.access.from_root(top, files.paths.real(root, folder)?), name)
     let trash = open_trash(root)?
     let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Failed })
     std.sys.Fs.create_dir_mode("$trash/$id", 0o700) catch { e => fail files.paths.from_io(e) }
     let size = if stat.kind is .File { stat.len.to_i64() } else { 0 }
-    Item { id, name, path: clean, kind: word(stat.kind), size, deleted: std.sys.Clock.wall().ns / 1_000_000, username: username.clone() }
+    (Item { id, name, path: clean, kind: word(stat.kind), size, deleted: std.sys.Clock.wall().ns / 1_000_000, username: username.clone() }, at)
 }
 
 @derive(Copy)
@@ -146,7 +154,12 @@ pub fn list(offset: u64, limit: u64) -> Trashed needs { sql.Db } fails { files.p
 pub fn list_as(root: str, who: files.permissions.Access, offset: u64, limit: u64) -> Trashed needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
     if who.has_everything() { return list(offset, limit)? }
     let seen: Vec<Item> = []
-    for item in list(0, std.u64.MAX)?.items { if files.access.sees_deleted(root, who, item.path) { seen.push(item.clone()) } }
+    let places: Map<str, str> = Map.new()
+    for kept in sql"SELECT id, path, place FROM trash".query_as<Kept>() catch { _ => fail .Failed } { places.insert(kept.id.clone(), kept.place.clone()) }
+    for item in list(0, std.u64.MAX)?.items {
+        let place: Option<str> = try places.get(item.id)
+        if files.access.sees_deleted(root, who, item.path, place ?? "") { seen.push(item.clone()) }
+    }
     let start = std.num.min(offset, seen.len())
     let end = start + std.num.min(limit, seen.len() - start)
     Trashed { items: seen[start..end].to_vec(), total: seen.len().to_i64() }
@@ -158,10 +171,10 @@ pub fn restore_as(root: str, who: files.permissions.Access, ids: [str]) -> Vec<M
     let moved: Vec<Moved> = []
     for id in ids {
         let allowed = try {
-            let place = sql"SELECT path FROM trash WHERE id = $id".scalar_opt<str>() catch { _ => fail files.paths.Error.Failed }
-            let .Some(path) = place else { fail files.paths.Error.NotFound }
-            if !files.access.sees_deleted(root, who, path) { fail files.paths.Error.NotFound }
-            files.access.check_restore(root, who, path)?
+            let found = sql"SELECT id, path, place FROM trash WHERE id = $id".query_opt<Kept>() catch { _ => fail files.paths.Error.Failed }
+            let .Some(kept) = found else { fail files.paths.Error.NotFound }
+            if !files.access.sees_deleted(root, who, kept.path, kept.place) { fail files.paths.Error.NotFound }
+            files.access.check_restore(root, who, kept.path)?
         }
         if allowed is .Err(e) {
             moved.push(Moved { id: id.clone(), path: "", error: .Some(e) })
@@ -272,8 +285,12 @@ fn open_trash(root: str) -> str needs { std.sys.Fs } fails { files.paths.Error }
     trash
 }
 
-fn add(items: [Item]) needs { sql.Db } fails { sql.Error } {
-    let _ = sql.insert_many("trash", ["id", "name", "path", "kind", "size", "deleted_at", "username"], items) { item, mut row =>
+/// `places` are where they really are, in the same order.
+fn add(items: [Item], places: [str]) needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<(Item, str)> = []
+    for i in 0..items.len() { rows.push((items[i].clone(), places[i].clone())) }
+    let _ = sql.insert_many("trash", ["id", "name", "path", "kind", "size", "deleted_at", "username", "place"], rows) { one, mut row =>
+        let (item, place) = one
         row.push(item.id.to_val()?)
         row.push(item.name.to_val()?)
         row.push(item.path.to_val()?)
@@ -281,6 +298,7 @@ fn add(items: [Item]) needs { sql.Db } fails { sql.Error } {
         row.push(item.size.to_val()?)
         row.push(item.deleted.to_val()?)
         row.push(item.username.to_val()?)
+        row.push(place.to_val()?)
     }?
 }
 

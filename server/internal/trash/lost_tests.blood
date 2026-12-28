@@ -66,8 +66,8 @@ test "restoring what is still on its way to the trash leaves it where it is" {
     provide { Fresh } {
         with_root { root =>
             // The steps of `put`, with somebody restoring in between.
-            let item = prepare(root, "/film", "ada")?
-            add([item.clone()])?
+            let (item, place) = prepare(root, "/film", "ada")?
+            add([item.clone()], [place])?
             assert back(root, item.id) == "NotFound"
             assert (try take(root, item)) is .Err(_)
             assert std.sys.Fs.read_text("$root/film")? == "film"

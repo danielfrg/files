@@ -48,7 +48,7 @@ fn open(root: str, who: files.permissions.Access, path: str) -> std.os.Fd needs 
         let there = std.sys.Fs.resolve(way) ?? way
         let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
         if there != way && !files.paths.is_open(top, there) { fail files.paths.Error.Outside }
-        if there != way && !who.may(.Read, files.access.from_root(top, there)) { fail files.paths.Error.NotFound }
+        if there != way && !who.may(.Read, files.access.at_of(who, top, there)) { fail files.paths.Error.NotFound }
     }
     if checked is .Err(e) {
         std.sys.Fs.close_quiet(move file)

@@ -108,5 +108,7 @@ pub const TABLES: [sql.Migration; 5] = [
         );
         ALTER TABLE transfers ADD COLUMN token_id INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE transfers ADD COLUMN token TEXT NOT NULL DEFAULT '';
+        -- Where it really was, with the links followed. Empty for what was deleted before this: only admins get to see that.
+        ALTER TABLE trash ADD COLUMN place TEXT NOT NULL DEFAULT '';
     """ },
 ]

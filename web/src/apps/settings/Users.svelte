@@ -63,7 +63,10 @@
     isBusy = true;
     error = "";
     try {
-      users = await action();
+      const next = await action();
+      // Whoever changed their own role sees another desktop now.
+      if (next.find(({ username }) => username === user.username)?.role !== user.role) location.reload();
+      users = next;
       opened = undefined;
     } catch (problem) {
       error = (problem as Error).message;

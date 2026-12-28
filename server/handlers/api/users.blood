@@ -17,31 +17,32 @@ struct Listed { users: Vec<files.accounts.User> }
 
 pub fn index(req: http.Request) -> http.Response needs { files.services.Accounts } {
     let _admin = files.handlers.admin(req) catch { e => return e.answer }
+    listed()
+}
+
+fn listed() -> http.Response needs { files.services.Accounts } {
     let users = files.services.Accounts.users() catch { e => return files.handlers.of_account(e) }
     http.Response.json(200, Listed { users }).with_header("Cache-Control", "no-store")
 }
 
 pub fn create(req: http.Request, input: NewUser) -> http.Response needs { files.services.Accounts, files.services.Files } {
-    let _admin = files.handlers.admin(req) catch { e => return e.answer }
-    let folders = really(input.folders) catch { e => return files.handlers.of_path(e) }
+    let admin = files.handlers.admin(req) catch { e => return e.answer }
+    let folders = really(admin, input.folders) catch { e => return files.handlers.of_path(e) }
     let _id = files.services.Accounts.add_user(input.username, input.password, input.role, folders) catch { e => return files.handlers.of_account(e) }
-    index(req)
+    listed()
 }
 
 pub fn update(req: http.Request, id: i64, input: Change) -> http.Response needs { files.services.Accounts, files.services.Files } {
-    let _admin = files.handlers.admin(req) catch { e => return e.answer }
-    let folders = really(input.folders) catch { e => return files.handlers.of_path(e) }
-    if input.password is .Some(password) {
-        files.services.Accounts.set_password(id, password) catch { e => return files.handlers.of_account(e) }
-    }
-    files.services.Accounts.change_user(id, input.role, folders) catch { e => return files.handlers.of_account(e) }
-    index(req)
+    let admin = files.handlers.admin(req) catch { e => return e.answer }
+    let folders = really(admin, input.folders) catch { e => return files.handlers.of_path(e) }
+    files.services.Accounts.change_user(id, input.role, folders, input.password) catch { e => return files.handlers.of_account(e) }
+    listed()
 }
 
 pub fn remove(req: http.Request, id: i64) -> http.Response needs { files.services.Accounts } {
     let _admin = files.handlers.admin(req) catch { e => return e.answer }
     files.services.Accounts.remove_user(id) catch { e => return files.handlers.of_account(e) }
-    index(req)
+    listed()
 }
 
 /// The session that asks goes on. The others and the tokens end.
@@ -53,8 +54,8 @@ pub fn change_password(req: http.Request, input: NewPassword) -> http.Response n
 }
 
 /// The folders where they really are, so that a link that changes later doesn't give another one.
-pub fn really(folders: [files.permissions.Grant]) -> Vec<files.permissions.Grant> needs { files.services.Files } fails { files.paths.Error } {
+pub fn really(who: files.permissions.Access, folders: [files.permissions.Grant]) -> Vec<files.permissions.Grant> needs { files.services.Files } fails { files.paths.Error } {
     let all: Vec<files.permissions.Grant> = []
-    for folder in folders { all.push(files.permissions.Grant { path: files.services.Files.place_to_give(folder.path)?, write: folder.write }) }
+    for folder in folders { all.push(files.permissions.Grant { path: files.services.Files.place_to_give(who, folder.path)?, write: folder.write }) }
     all
 }

@@ -8,7 +8,7 @@ pub shareable service Files {
     fn find(who: files.permissions.Access, query: files.search.Query) -> files.search.Results fails { files.paths.Error }
     fn describe(who: files.permissions.Access, path: str) -> files.search.Properties fails { files.paths.Error }
     /// Where a folder that is given to a user or a token really is.
-    fn place_to_give(path: str) -> str fails { files.paths.Error }
+    fn place_to_give(who: files.permissions.Access, path: str) -> str fails { files.paths.Error }
 }
 
 /// The files in the folder `root`.
@@ -32,5 +32,5 @@ pub layer Files.In(root: str): Files needs { std.sys.Fs, std.sys.Clock } {
     fn describe(who: files.permissions.Access, path: str) -> files.search.Properties fails { files.paths.Error } {
         files.search.describe(root, who, path)?
     }
-    fn place_to_give(path: str) -> str fails { files.paths.Error } { files.access.place_to_give(root, path)? }
+    fn place_to_give(who: files.permissions.Access, path: str) -> str fails { files.paths.Error } { files.access.place_to_give(root, who, path)? }
 }

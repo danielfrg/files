@@ -4,6 +4,7 @@ namespace files.accounts
 /// So that people, and tools that look for lost secrets, know what it is.
 const PREFIX: str = "files_"
 const MAX_TOKENS: i64 = 100
+const MAX_MS: i64 = 10 * 366 * 24 * 3600 * 1000
 
 @derive(sql.Row)
 struct Listed { id: i64, name: str, username: str, folders: str, created: i64, expires: i64, used: i64 }
@@ -34,6 +35,7 @@ pub fn add_token(who: files.permissions.Access, new: NewToken) -> str
     if new.folders.is_empty() { fail .Invalid { message: "Choose at least one folder" } }
     let now = now_ms()
     if new.expires != 0 && new.expires <= now { fail .Invalid { message: "The end is in the past" } }
+    if new.expires > now + MAX_MS { fail .Invalid { message: "The end is at most 10 years away" } }
     let count = sql"SELECT count(*) FROM tokens WHERE user_id = ${who.user_id}".scalar<i64>() catch { e => fail storage(e) }
     if count >= MAX_TOKENS { fail .Invalid { message: "At most $MAX_TOKENS tokens" } }
     let token = "$PREFIX${std.text.to_hex(random_bytes(32)?)}"

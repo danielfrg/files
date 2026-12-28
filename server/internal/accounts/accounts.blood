@@ -63,7 +63,12 @@ pub fn log_in(username: str, password: str) -> str
     let now = now_ms()
     let ended = now - SESSION_MS
     let _ = sql"DELETE FROM sessions WHERE seen_at < $ended".exec() catch { e => fail storage(e) }
-    let _ = sql"INSERT INTO sessions (token_hash, user_id, created_at, seen_at) VALUES ($hashed, $user, $now, $now)".exec() catch { e => fail storage(e) }
+    // The password can have changed while it was compared.
+    let added = sql"""
+        INSERT INTO sessions (token_hash, user_id, created_at, seen_at)
+        SELECT $hashed, id, $now, $now FROM users WHERE id = $user AND password = ${found[0].password}
+    """.exec() catch { e => fail storage(e) }
+    if added == 0 { fail .WrongLogin }
     token
 }
 

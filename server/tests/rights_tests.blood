@@ -54,6 +54,9 @@ fn check_all(root: str) needs { http.App, std.sys.Fs, std.sys.Clock } {
     check_reader(reader)
     check_agent(root, writer)
     check_transfers(root, ada, max, reader, writer)
+    check_links(root, ada, max)
+    check_names(root, ada)
+    check_small(ada, max)
     check_end(ada, max, writer)
 }
 
@@ -151,6 +154,100 @@ fn check_transfers(root: str, ada: str, max: str, reader: str, writer: str) need
     assert tool(reader, "get_transfer", r#"{"id":1}"#).starts_with("error")
 }
 
+/// How transfer `id` is when it waits for nobody but people.
+fn settled(who: str, id: str) -> str needs { http.App, std.sys.Clock } {
+    let now = ""
+    for _ in 0..500 {
+        now = body_of(http.call(.Get, "/api/transfers/$id", who))
+        if !now.contains("\"status\":\"waiting\"") && !now.contains("\"status\":\"running\"") { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    now
+}
+
+fn started(who: str, body: str) -> str needs { http.App } {
+    let made = body_of(http.call(.Post, "/api/transfers", "$who$JSON", body))
+    let from = (made.find("\"id\":") ?? 0) + 5
+    made[from..made.find(",") ?? from].clone()
+}
+
+/// A link that an admin made can get the name of a folder, after somebody was asked or something was deleted.
+fn check_links(root: str, ada: str, max: str) needs { http.App, std.sys.Fs, std.sys.Clock } {
+    let ready: Option<()> = try {
+        std.sys.Fs.make_dir_all("$root/shows/dir")?
+        std.sys.Fs.make_dir_all("$root/shows/to/dir")?
+        std.sys.write_text("$root/shows/dir/b.txt", "mine")?
+        std.sys.write_text("$root/shows/to/dir/b.txt", "old")?
+        std.sys.Fs.symlink("$root/private", "$root/shows/link")?
+        std.sys.Fs.symlink("$root/private", "$root/shows/to/link")?
+    }
+    assert ready is .Some(_)
+    let body = r#"{"kind":"copy","paths":["/shows/dir"],"target":"/shows/to","choice":"ask"}"#
+    let reads = started(max, body)
+    let writes = started(max, body)
+    assert settled(max, reads).contains("\"asking\"") && settled(max, writes).contains("\"asking\"")
+
+    // What it reads from is another folder now.
+    assert post(max, "/api/rename", r#"{"path":"/shows/dir","name":"mine"}"#) == 200
+    assert post(max, "/api/rename", r#"{"path":"/shows/link","name":"dir"}"#) == 200
+    assert post(max, "/api/transfers/$reads/answer", r#"{"choice":"replace"}"#) == 200
+    assert settled(max, reads).contains("\"failed\"")
+    assert content("$root/shows/to/dir/b.txt") == "old"
+    // Planning it again looks there too.
+    assert post(max, "/api/transfers/$reads/retry", r#"{"choice":"replace"}"#) < 300
+    assert settled(max, reads).contains("\"failed\"")
+    assert content("$root/shows/to/dir/b.txt") == "old"
+
+    // And what it writes to.
+    assert post(max, "/api/rename", r#"{"path":"/shows/dir","name":"link"}"#) == 200
+    assert post(max, "/api/rename", r#"{"path":"/shows/mine","name":"dir"}"#) == 200
+    assert post(max, "/api/rename", r#"{"path":"/shows/to/dir","name":"mine"}"#) == 200
+    assert post(max, "/api/rename", r#"{"path":"/shows/to/link","name":"dir"}"#) == 200
+    assert post(max, "/api/transfers/$writes/answer", r#"{"choice":"replace"}"#) == 200
+    assert settled(max, writes).contains("\"failed\"")
+    assert content("$root/private/b.txt") == "b"
+
+    let deleted: Option<()> = try std.sys.write_text("$root/private/gone.txt", "secret")
+    assert deleted is .Some(_)
+    assert post(ada, "/api/trash", r#"{"paths":["/shows/link/gone.txt"]}"#) == 200
+    assert post(max, "/api/rename", r#"{"path":"/shows/link","name":"away"}"#) == 200
+    assert !body_of(http.call(.Get, "/api/trash", max)).contains("gone.txt")
+    let all = body_of(http.call(.Get, "/api/trash", ada))
+    assert all.contains("/shows/link/gone.txt")
+    let at = (all.find("\"id\":\"") ?? 0) + 6
+    let id = all[at..at + 32].clone()
+    assert body_of(http.call(.Post, "/api/trash/restore", "$max$JSON", "{\"ids\":[\"$id\"]}")).contains("not_found")
+
+    // Nobody learns where a link leads by giving a token for it.
+    assert post(max, "/api/tokens", r#"{"name":"a","folders":[{"path":"/shows/away/x","write":false}]}"#) == 404
+}
+
+/// Some disks take an accent as a part of the letter and as one of its own for the same.
+fn check_names(root: str, ada: str) needs { http.App, std.sys.Fs } {
+    let made: Option<()> = try std.sys.Fs.make_dir_all("$root/names/caf\u{e9}/in")
+    assert made is .Some(_)
+    let folders = "[{\"path\":\"/names\",\"write\":true},{\"path\":\"/names/caf\u{e9}\",\"write\":false}]"
+    let token = new_token(ada, folders)
+    for name in ["caf\u{e9}", "cafe\u{301}"] {
+        if (try std.sys.Fs.stat("$root/names/$name")) is .Err(_) { continue }
+        assert post(token, "/api/folders", "{\"path\":\"/names/$name/new\"}") == 403
+        assert post(token, "/api/folders", "{\"path\":\"/names/$name/in/new\"}") == 403
+        assert post(token, "/api/rename", "{\"path\":\"/names/$name\",\"name\":\"other\"}") == 403
+        assert http.call(.Get, "/api/folders?path=%2Fnames", token).status == 200
+    }
+}
+
+fn check_small(ada: str, max: str) needs { http.App } {
+    assert post(ada, "/api/users/2", r#"{"role":"nobody","folders":[],"password":"another password"}"#) == 422
+    assert http.call(.Get, "/api/status", max).status == 200
+    // Who gives away their own role still gets to know that it worked.
+    assert post(ada, "/api/users", "{\"username\":\"eve\",\"password\":\"$ROOT_PASSWORD\",\"role\":\"admin\"}") == 200
+    let eve = logged_in("eve", ROOT_PASSWORD)
+    assert post(eve, "/api/users/3", r#"{"role":"member","folders":[]}"#) == 200
+    assert http.call(.Get, "/api/users", eve).status == 403
+    assert post(ada, "/api/users/3/remove", "{}") == 200
+}
+
 fn check_end(ada: str, max: str, writer: str) needs { http.App } {
     // Fewer folders for the user are fewer for the token, at once.
     assert post(ada, "/api/users/2", r#"{"role":"member","folders":[{"path":"/private","write":false}]}"#) == 200
@@ -161,6 +258,9 @@ fn check_end(ada: str, max: str, writer: str) needs { http.App } {
     assert post(ada, "/api/users/2/remove", "{}") == 200
     assert http.call(.Get, "/api/status", max).status == 401
     assert ask_mcp(writer, "tools/list", "{}").status == 401
+    // Somebody new with the same name doesn't get what was theirs.
+    assert post(ada, "/api/users", "{\"username\":\"max\",\"password\":\"$ROOT_PASSWORD\",\"role\":\"member\"}") == 200
+    assert body_of(http.call(.Get, "/api/transfers", logged_in("max", ROOT_PASSWORD))).contains("\"transfers\":[]")
 }
 
 /// The header with a new session.

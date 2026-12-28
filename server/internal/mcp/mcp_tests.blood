@@ -1,6 +1,6 @@
 namespace files.mcp
 
-const NOW: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#
+const NOW: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
 
 fn about() -> About { About { name: "files", version: "1", instructions: "Be nice" } }
 
@@ -41,6 +41,12 @@ test "headers have to say the same as the message" {
         assert answer.starts_with("400 ") && answer.contains("-32020")
     }
     assert said(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#, "2026-07-28", "tools/list", "").contains("-32020")
+}
+
+test "the current version wants to know what the client can do" {
+    let body = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+    let answer = said(body, "2026-07-28", "tools/list", "")
+    assert answer.starts_with("400 ") && answer.contains("-32602")
 }
 
 test "a version that isn't known is refused, with those that are" {
