@@ -84,6 +84,7 @@ pub fn finish(root: str, id: str, who: files.permissions.Access, choice: Option<
             "keep_both" => target = files.transfers.free_name(root, target, false)?,
             "replace" => {
                 if there.kind is .Dir { fail .Exists }
+                if there.kind is .File && there.mode != 0 { keep_mode(root, upload.folder, id, there.mode.to_u32() & 0o777) }
                 replaces = true
             }
             _ => fail .Exists,
@@ -92,6 +93,15 @@ pub fn finish(root: str, id: str, who: files.permissions.Access, choice: Option<
     files.transfers.place(root, who.username, part, target, replaces)?
     forget(id)
     target
+}
+
+/// The new file can be read and run by those who could do that with the old one. Not every disk knows this.
+fn keep_mode(root: str, folder: str, id: str, mode: u32) needs { std.sys.Fs } {
+    let _ = try files.paths.in_folder(root, folder) { place => {
+        let file = std.sys.Fs.open("$place/${part_name(id)}", .WriteOnlyNoFollow) catch { e => fail files.paths.from_io(e) }
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.set_file_mode(file, mode) ?? ()
+    } }
 }
 
 /// Removes what came so far.

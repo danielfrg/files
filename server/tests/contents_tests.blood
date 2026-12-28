@@ -7,7 +7,7 @@ layer TestContents: files.services.Contents {
         if path == "/gone" || !who.may(.Read, path) { fail .NotFound }
         let name = files.paths.split(path)?.1
         let size = if path == "/large.mp4" { 5_000_000u64 } else if path == "/folder" { 0 } else { 11 }
-        files.contents.Found { name, kind: if path == "/folder" { "folder" } else { "file" }, size, modified: 9 }
+        files.contents.Found { name, kind: if path == "/folder" { "folder" } else { "file" }, size, modified: 9, is_link: false }
     }
     fn part(_who: files.permissions.Access, path: str, start: u64, len: u64) -> Vec<u8> fails { files.paths.Error } {
         if path == "/large.mp4" { return Vec.filled<u8>(len, 'x') }

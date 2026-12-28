@@ -280,7 +280,8 @@ test "those that ended can be forgotten" {
             clear(files.permissions.Access.all("ada"))
             assert list(files.permissions.Access.all("ada"))?.len() == 1
             cancel(asks.id)?
-            assert (try cancel(asks.id)) is .Err(.NotFound)
+            assert (try cancel(asks.id)) is .Err(.Ended)
+            assert (try cancel(99_999)) is .Err(.NotFound)
             assert (try answer(asks.id, .None, .Skip)) is .Err(.NotFound)
             clear(files.permissions.Access.all("ada"))
             assert list(files.permissions.Access.all("ada"))?.is_empty()

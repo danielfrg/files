@@ -60,7 +60,7 @@ Agents connect to `/mcp` with a token. In Claude Code:
 claude mcp add --transport http files https://files.example.com/mcp --header "Authorization: Bearer $FILES_TOKEN"
 ```
 
-They can list, search, read and write text files, make folders, rename, copy, move, and move to the trash and back.
+They can list and search, read, write and edit text files, look at pictures, make folders, rename, copy, move, and move to the trash and back.
 
 ## Settings
 

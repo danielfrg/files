@@ -35,6 +35,7 @@ pub fn describe(error: files.paths.Error) -> (u16, str, str) {
         .IntoItself => (422, "into_itself", "A folder can't go into itself"),
         .Special => (422, "special", "This can't be copied"),
         .Changed => (409, "changed", "It changed while it was copied"),
+        .Ended => (409, "ended", "It has ended already"),
         .Failed => (500, "failed", "The disk or the network has a problem"),
     }
 }

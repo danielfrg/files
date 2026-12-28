@@ -96,6 +96,8 @@ fn check_reader(token: str) needs { http.App } {
     assert listed.contains("\"list_folder\"") && !listed.contains("\"trash\"") && !listed.contains("\"write_text_file\"")
     // Those it doesn't get to see don't work either.
     assert tool(token, "write_text_file", r#"{"path":"/shows/no.txt","text":"a"}"#) == "error: You may not change this"
+    assert !listed.contains("\"edit_text_file\"") && listed.contains("\"view_image\"")
+    assert tool(token, "edit_text_file", r#"{"path":"/shows/film.txt","old_text":"film","new_text":"a"}"#) == "error: You may not change this"
 }
 
 fn check_agent(root: str, token: str) needs { http.App, std.sys.Fs } {
@@ -127,6 +129,14 @@ fn check_agent(root: str, token: str) needs { http.App, std.sys.Fs } {
     assert (try std.sys.Fs.stat("$root/shows/note.txt")) is .Err(_)
     assert tool(token, "restore", r#"{"ids":["none"]}"#).starts_with("error")
 
+    check_edits(root, token)
+    check_images(root, token)
+    // Times are for reading.
+    let dated = tool(token, "get_properties", r#"{"path":"/shows/film.txt"}"#)
+    assert dated.contains("\"modified\":\"20") && dated.contains("Z\"")
+    assert tool(token, "list_folder", r#"{"path":"/shows"}"#).contains("\"modified\":\"20")
+    assert tool(token, "list_trash", "{}").contains("\"deleted\":\"20")
+
     // Letters aren't cut in half, wherever a part ends.
     let text = "añ€😀b"
     assert tool(token, "write_text_file", "{\"path\":\"/shows/letters.txt\",\"text\":\"$text\"}").starts_with("ok")
@@ -136,6 +146,59 @@ fn check_agent(root: str, token: str) needs { http.App, std.sys.Fs } {
     assert tool(token, "list_folder", r#"{"path":"/shows","deep":true}"#).starts_with("error: Wrong argument")
     assert tool(token, "copy", r#"{"paths":["/shows/film.txt"],"target":"/shows/new","on_conflict":"ask"}"#).starts_with("error: on_conflict")
     assert body_of(ask_mcp(token, "tools/call", r#"{"name":"empty_trash","arguments":{}}"#)).contains("Unknown tool: empty_trash")
+}
+
+fn check_edits(root: str, token: str) needs { http.App, std.sys.Fs } {
+    let place = "$root/shows/run.sh"
+    assert tool(token, "write_text_file", r#"{"path":"/shows/run.sh","text":"one two\ntwo\n"}"#).starts_with("ok")
+    make_runnable(place)
+    assert tool(token, "edit_text_file", r#"{"path":"/shows/run.sh","old_text":"one","new_text":"1€"}"#) == r#"ok: {"path":"/shows/run.sh","replaced":1}"#
+    assert content(place) == "1€ two\ntwo\n"
+    assert is_runnable(place)
+    let twice = tool(token, "edit_text_file", r#"{"path":"/shows/run.sh","old_text":"two","new_text":"2"}"#)
+    assert twice.starts_with("error: old_text is in the file 2 times")
+    assert tool(token, "edit_text_file", r#"{"path":"/shows/run.sh","old_text":"two","new_text":"","replace_all":true}"#).contains("\"replaced\":2")
+    assert content(place) == "1€ \n\n"
+    for (arguments, why) in [
+        (r#"{"path":"/shows/run.sh","old_text":"none","new_text":"a"}"#, "old_text isn't in the file"),
+        (r#"{"path":"/shows/run.sh","old_text":"","new_text":"a"}"#, "old_text is empty"),
+        (r#"{"path":"/shows/run.sh","old_text":"1","new_text":"1"}"#, "old_text and new_text are the same"),
+        (r#"{"path":"/shows/kept/a.txt","old_text":"a","new_text":"b"}"#, "You may not change this"),
+        (r#"{"path":"/private/b.txt","old_text":"b","new_text":"c"}"#, "It isn't there"),
+        (r#"{"path":"/shows/way/b.txt","old_text":"b","new_text":"c"}"#, "It isn't there"),
+        (r#"{"path":"/shows","old_text":"b","new_text":"c"}"#, "It isn't a file"),
+    ] {
+        assert tool(token, "edit_text_file", arguments).starts_with("error: $why")
+    }
+    // The link stays one.
+    let linked: Option<()> = try std.sys.Fs.symlink("run.sh", "$root/shows/link.sh")
+    assert linked.is_some()
+    assert tool(token, "edit_text_file", r#"{"path":"/shows/link.sh","old_text":"1","new_text":"2"}"#).starts_with("error: It is a link")
+    assert content(place) == "1€ \n\n"
+}
+
+fn check_images(root: str, token: str) needs { http.App, std.sys.Fs } {
+    let gif: Option<()> = try std.sys.write_text("$root/shows/any.txt", "GIF89a...")
+    assert gif.is_some()
+    let shown = body_of(ask_mcp(token, "tools/call", r#"{"name":"view_image","arguments":{"path":"/shows/any.txt"}}"#))
+    assert shown.contains(r#"{"type":"image","data":"R0lGODlhLi4u","mimeType":"image/gif"}"#)
+    assert tool(token, "view_image", r#"{"path":"/shows/film.txt"}"#).starts_with("error: It isn't a PNG")
+    assert tool(token, "view_image", r#"{"path":"/private/b.txt"}"#) == "error: It isn't there"
+    assert tool(token, "view_image", r#"{"path":"/shows"}"#) == "error: It isn't a file"
+}
+
+fn make_runnable(place: str) needs { std.sys.Fs } {
+    let done = try {
+        let file = std.sys.Fs.open(place, .WriteOnlyNoFollow)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.set_file_mode(file, 0o750)?
+    }
+    assert done is .Ok(_)
+}
+
+fn is_runnable(place: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(place)
+    stat is .Ok(found) && found.mode & 0o777 == 0o750
 }
 
 fn check_transfers(root: str, ada: str, max: str, reader: str, writer: str) needs { http.App, std.sys.Fs, std.sys.Clock } {
@@ -152,6 +215,9 @@ fn check_transfers(root: str, ada: str, max: str, reader: str, writer: str) need
     }
     assert status.contains("\"status\":\"done\"")
     assert content("$root/shows/new/a.txt") == "a"
+    assert tool(writer, "cancel_transfer", r#"{"id":1}"#) == "error: It has ended already"
+    assert tool(writer, "cancel_transfer", r#"{"id":99}"#) == "error: It isn't there"
+    assert status.contains("\"finished\":\"20")
     // People see what was done for them, and tokens only what they did.
     assert body_of(http.call(.Get, "/api/transfers", max)).contains("\"id\":1")
     assert body_of(http.call(.Get, "/api/transfers", ada)).contains("\"id\":1")

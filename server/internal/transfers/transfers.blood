@@ -238,7 +238,8 @@ pub fn cancel(id: i64) needs { std.sys.Clock, sql.Db } fails { files.paths.Error
             finished_at = CASE status WHEN 'running' THEN 0 ELSE ${now_ms()} END, conflicts = 0
         WHERE id = $id AND status IN ('waiting', 'asking', 'running')
     """.exec() catch { _ => fail .Failed }
-    if changed == 0 { fail .NotFound }
+    // One that is stopping was cancelled before.
+    if changed == 0 && show(id)?.status != "stopping" { fail .Ended }
 }
 
 /// Tries again what went wrong. Nothing else is done twice.

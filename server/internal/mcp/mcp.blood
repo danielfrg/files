@@ -89,10 +89,20 @@ pub fn read(bytes: [u8], headers: Headers, about: About) -> Message {
 struct Reply { jsonrpc: str, @std.Json(raw) id: str, @std.Json(raw) result: str }
 
 @derive(std.Json)
-struct ToolDone { content: Vec<Content>, isError: bool }
+struct ToolDone { @std.Json(raw) content: str, isError: bool }
+
+/// Something that a tool shows.
+pub enum Content {
+    Text { text: str },
+    /// `data` is in base64, and `mime` like `image/png`.
+    Image { data: str, mime: str },
+}
 
 @derive(std.Json)
-struct Content { r#type: str, text: str }
+struct TextContent { r#type: str, text: str }
+
+@derive(std.Json)
+struct ImageContent { r#type: str, data: str, mimeType: str }
 
 /// The answer with `result`, an object as JSON.
 fn done(asked: Asked, result: str) -> Answer {
@@ -111,11 +121,16 @@ pub fn listed(asked: Asked, tools: str) -> Answer {
     done(asked, if asked.is_current { "{\"tools\":$tools,\"ttlMs\":300000,\"cacheScope\":\"private\"}" } else { "{\"tools\":$tools}" })
 }
 
-/// What a tool says. When `is_error`, the agent can try something else.
-pub fn called(asked: Asked, texts: [str], is_error: bool) -> Answer {
-    let content: Vec<Content> = []
-    for text in texts { content.push(Content { r#type: "text", text: text.clone() }) }
-    done(asked, std.json.encode(ToolDone { content, isError: is_error }))
+/// What a tool says, each as JSON from `content`. When `is_error`, the agent can try something else.
+pub fn called(asked: Asked, contents: Vec<str>, is_error: bool) -> Answer {
+    done(asked, std.json.encode(ToolDone { content: "[${std.text.join(contents, ",")}]", isError: is_error }))
+}
+
+pub fn content(shown: Content) -> str {
+    match shown {
+        .Text { text } => std.json.encode(TextContent { r#type: "text", text: text.clone() }),
+        .Image { data, mime } => std.json.encode(ImageContent { r#type: "image", data: data.clone(), mimeType: mime.clone() }),
+    }
 }
 
 pub fn no_tool(asked: Asked, name: str) -> Answer { error(200, asked.id, INVALID_PARAMS, "Unknown tool: $name", "") }

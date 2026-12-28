@@ -80,7 +80,9 @@ test "answers have what each version wants" {
     let before = Asked { id: "7", is_current: false }
     assert listed(now, "[]").body == r#"{"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","tools":[],"ttlMs":300000,"cacheScope":"private"}}"#
     assert listed(before, "[]").body == r#"{"jsonrpc":"2.0","id":7,"result":{"tools":[]}}"#
-    assert called(now, ["a\"b"], true).body == r#"{"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"a\"b"}],"isError":true}}"#
+    assert called(now, [content(.Text { text: "a\"b" })], true).body == r#"{"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","content":[{"type":"text","text":"a\"b"}],"isError":true}}"#
+    let picture = content(.Image { data: "aGk=", mime: "image/png" })
+    assert called(before, [picture], false).body == r#"{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"image","data":"aGk=","mimeType":"image/png"}],"isError":false}}"#
 }
 
 fn header(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }

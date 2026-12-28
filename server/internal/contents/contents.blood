@@ -8,6 +8,8 @@ pub struct Found {
     size: u64,
     /// Nanoseconds since 1970.
     modified: i64,
+    /// Its name is a link, and this is what it leads to.
+    is_link: bool,
 }
 
 /// The file or folder at `path`, also through a link.
@@ -16,9 +18,17 @@ pub fn look(root: str, who: files.permissions.Access, path: str) -> Found needs 
     let place = files.paths.real(root, path)?
     let stat = std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
     let name = if path == "/" { "files" } else { files.paths.split(path)?.1 }
+    let is_link = false
+    if path != "/" {
+        let (folder, its_name) = files.paths.split(path)?
+        files.paths.in_folder(root, folder) { inside =>
+            let entry = std.sys.Fs.stat("$inside/$its_name") catch { e => fail files.paths.from_io(e) }
+            is_link = entry.kind is .Symlink
+        }?
+    }
     match stat.kind {
-        .File => Found { name, kind: "file", size: stat.len, modified: stat.modified.ns },
-        .Dir => Found { name, kind: "folder", size: 0, modified: stat.modified.ns },
+        .File => Found { name, kind: "file", size: stat.len, modified: stat.modified.ns, is_link },
+        .Dir => Found { name, kind: "folder", size: 0, modified: stat.modified.ns, is_link },
         _ => fail .Special,
     }
 }

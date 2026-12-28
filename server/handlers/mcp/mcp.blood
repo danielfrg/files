@@ -12,7 +12,7 @@ pub fn answer(req: http.Request, bytes: [u8]) -> http.Response
         .Known { answer } => answer,
         .ListTools { asked } => files.mcp.listed(asked, tools_for(who)),
         .CallTool { asked, name, arguments } => match call(who, name, arguments) {
-            .Some(said) => files.mcp.called(asked, said.texts, said.is_error),
+            .Some(said) => files.mcp.called(asked, said.contents, said.is_error),
             .None => files.mcp.no_tool(asked, name),
         },
     }

@@ -42,6 +42,8 @@ pub enum Error {
     Special,
     /// It changed while it was copied.
     Changed,
+    /// It is done already, or was stopped.
+    Ended,
     /// The disk or the network has a problem.
     Failed,
 }

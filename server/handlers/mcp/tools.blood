@@ -8,8 +8,13 @@ const MAX_LISTED: u64 = 1000
 /// The server sends at most 4 MB.
 const MAX_ANSWER: u64 = 3_900_000
 
-/// What a tool says.
-struct Said { texts: Vec<str>, is_error: bool }
+/// For an edit all of the file is in memory, twice.
+const MAX_EDITED: u64 = 10_485_760
+/// In an answer it takes a third more.
+const MAX_IMAGE: u64 = 2_900_000
+
+/// What a tool says, each as JSON.
+struct Said { contents: Vec<str>, is_error: bool }
 
 /// `properties` is the JSON Schema of its arguments. `changes` for a tool that only makes sense with something to change.
 struct Tool { name: str, about: str, properties: str, required: str, changes: bool }
@@ -27,7 +32,9 @@ fn tools() -> Vec<Tool> {
         Tool { name: "get_properties", about: "The kind, size and time of a file or folder, and whether you may change it. For a folder, the size and number of everything in it.", properties: PATH.clone(), required: r#""path""#, changes: false },
         Tool { name: "search", about: "Finds files and folders below a folder by a part of their name, in any case. When complete is false there can be more: search in a smaller folder.", properties: r#""text":{"type":"string"},"path":{"type":"string","default":"/"},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100}"#, required: r#""text""#, changes: false },
         Tool { name: "read_text_file", about: "The text of a file, or a part of it. When there is more, the answer says at which offset it goes on.", properties: "$PATH,\"offset\":{\"type\":\"integer\",\"minimum\":0,\"default\":0,\"description\":\"In bytes\"},\"limit\":{\"type\":\"integer\",\"minimum\":4,\"maximum\":1048576,\"default\":65536,\"description\":\"In bytes\"}", required: r#""path""#, changes: false },
+        Tool { name: "view_image", about: "Shows a picture: PNG, JPEG, GIF or WebP, at most 2.9 MB.", properties: PATH.clone(), required: r#""path""#, changes: false },
         Tool { name: "write_text_file", about: "Writes a new text file, at most 1 MB. When there is one with this name it does nothing, unless replace is true: then the old one goes to the trash.", properties: "$PATH,\"text\":{\"type\":\"string\"},\"replace\":{\"type\":\"boolean\",\"default\":false}", required: r#""path","text""#, changes: true },
+        Tool { name: "edit_text_file", about: "Replaces a piece of a text file of at most 10 MB. old_text has to be exactly as in the file, and there only once unless replace_all is true. The file as it was goes to the trash.", properties: "$PATH,\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\",\"default\":false}", required: r#""path","old_text","new_text""#, changes: true },
         Tool { name: "create_folder", about: "Makes a folder. The one it goes in has to exist.", properties: PATH.clone(), required: r#""path""#, changes: true },
         Tool { name: "rename", about: "Gives a file or folder another name in the same folder.", properties: "$PATH,\"name\":{\"type\":\"string\"}", required: r#""path","name""#, changes: true },
         Tool { name: "copy", about: "Copies files and folders into a folder, in the background.", properties: "$PATHS,$ON_CONFLICT", required: r#""paths","target""#, changes: true },
@@ -47,7 +54,7 @@ fn tools_for(who: files.permissions.Access) -> str {
     let all: Vec<str> = []
     for tool in tools() {
         if tool.changes && !writes { continue }
-        let destructive = tool.name == "trash" || tool.name == "move" || tool.name == "write_text_file" || tool.name == "copy"
+        let destructive = tool.name == "trash" || tool.name == "move" || tool.name == "write_text_file" || tool.name == "edit_text_file" || tool.name == "copy"
         all.push("{\"name\":\"${tool.name}\",\"description\":${std.json.encode(tool.about)},\"inputSchema\":{\"type\":\"object\",\"properties\":{${tool.properties}},\"required\":[${tool.required}],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":${!tool.changes},\"destructiveHint\":$destructive,\"openWorldHint\":false}}")
     }
     "[${std.text.join(all, ",")}]"
@@ -67,6 +74,9 @@ struct ReadArgs { path: str, offset: u64 = 0, limit: u64 = 65536 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct WriteArgs { path: str, text: str, replace: bool = false }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct EditArgs { path: str, old_text: str, new_text: str, replace_all: bool = false }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
 struct RenameArgs { path: str, name: str }
@@ -93,6 +103,9 @@ struct IdArgs { id: i64 }
 struct Now { path: str }
 
 @derive(std.Json)
+struct Edited { path: str, replaced: u64 }
+
+@derive(std.Json)
 struct Transfers { transfers: Vec<files.transfers.Transfer>, total: u64 }
 
 /// What to tell the agent when it doesn't work.
@@ -104,13 +117,25 @@ fn call(who: files.permissions.Access, name: str, arguments: std.json.Value) -> 
     let found = false
     for tool in tools() { if tool.name == name { found = true } }
     if !found { return .None }
-    let texts = run(who, name, arguments) catch { e => return .Some(Said { texts: [e.text.clone()], is_error: true }) }
+    let contents: Vec<str> = []
+    if name == "view_image" {
+        let shown = try view_image(who, arguments)
+        match shown {
+            .Ok(image) => contents.push(files.mcp.content(image)),
+            .Err(e) => return .Some(refused(e.text)),
+        }
+    } else {
+        let texts = run(who, name, arguments) catch { e => return .Some(refused(e.text)) }
+        for text in texts { contents.push(files.mcp.content(.Text { text: text.clone() })) }
+    }
     // Some signs take six times as much in JSON.
     let size = 0u64
-    for text in texts { size += std.json.encode(text).len() }
-    if size > MAX_ANSWER { return .Some(Said { texts: ["The answer is too large: ask for less with limit"], is_error: true }) }
-    .Some(Said { texts, is_error: false })
+    for content in contents { size += content.len() }
+    if size > MAX_ANSWER { return .Some(refused("The answer is too large: ask for less with limit")) }
+    .Some(Said { contents, is_error: false })
 }
+
+fn refused(why: str) -> Said { Said { contents: [files.mcp.content(.Text { text: why.clone() })], is_error: true } }
 
 fn run(who: files.permissions.Access, name: str, given: std.json.Value) -> Vec<str>
     needs { files.services.Files, files.services.Contents, files.services.Transfers, files.services.Trash, files.services.Uploads } fails { Wrong } {
@@ -119,20 +144,21 @@ fn run(who: files.permissions.Access, name: str, given: std.json.Value) -> Vec<s
             let args: ListArgs = arguments<ListArgs>(given)?
             let sort: files.folders.Sort = match args.sort { "name" => .Name, "size" => .Size, "modified" => .Modified, "kind" => .Kind, _ => fail Wrong { text: "Sort by name, size, modified or kind" } }
             let query = files.folders.Query { path: args.path.clone(), sort, descending: args.descending, offset: args.offset, limit: std.num.min(args.limit, MAX_LISTED) }
-            [std.json.encode(files.services.Files.list(who, query) catch { e => fail wrong(e) })]
+            [dated(std.json.encode(files.services.Files.list(who, query) catch { e => fail wrong(e) }))]
         }
         "get_properties" => {
             let args: PathArgs = arguments<PathArgs>(given)?
-            [std.json.encode(files.services.Files.describe(who, args.path) catch { e => fail wrong(e) })]
+            [dated(std.json.encode(files.services.Files.describe(who, args.path) catch { e => fail wrong(e) }))]
         }
         "search" => {
             let args: SearchArgs = arguments<SearchArgs>(given)?
             if args.text.trim().is_empty() { fail Wrong { text: "Say what to look for" } }
             let query = files.search.Query { path: args.path.clone(), text: args.text.clone(), limit: std.num.min(args.limit, MAX_LISTED) }
-            [std.json.encode(files.services.Files.find(who, query) catch { e => fail wrong(e) })]
+            [dated(std.json.encode(files.services.Files.find(who, query) catch { e => fail wrong(e) }))]
         }
         "read_text_file" => read_text(who, arguments<ReadArgs>(given)?)?
         "write_text_file" => write_text(who, arguments<WriteArgs>(given)?)?
+        "edit_text_file" => edit_text(who, arguments<EditArgs>(given)?)?
         "create_folder" => {
             let args: PathArgs = arguments<PathArgs>(given)?
             [std.json.encode(Now { path: files.services.Files.create_folder(who, args.path) catch { e => fail wrong(e) } })]
@@ -150,7 +176,7 @@ fn run(who: files.permissions.Access, name: str, given: std.json.Value) -> Vec<s
         }
         "list_trash" => {
             let args: PageArgs = arguments<PageArgs>(given)?
-            [std.json.encode(files.services.Trash.list(who, args.offset, std.num.min(args.limit, MAX_LISTED)) catch { e => fail wrong(e) })]
+            [dated(std.json.encode(files.services.Trash.list(who, args.offset, std.num.min(args.limit, MAX_LISTED)) catch { e => fail wrong(e) }))]
         }
         "restore" => {
             let args: IdsArgs = arguments<IdsArgs>(given)?
@@ -162,7 +188,7 @@ fn run(who: files.permissions.Access, name: str, given: std.json.Value) -> Vec<s
             let all = files.services.Transfers.list(who) catch { e => fail wrong(e) }
             let total = all.len()
             all.truncate(args.limit)
-            [std.json.encode(Transfers { transfers: all, total })]
+            [dated(std.json.encode(Transfers { transfers: all, total }))]
         }
         "get_transfer" => shown(who, arguments<IdArgs>(given)?.id)?
         "cancel_transfer" => {
@@ -179,6 +205,43 @@ fn arguments<T: std.Json>(given: std.json.Value) -> T fails { Wrong } {
         .Some(field) => "Wrong argument: $field should be ${e.expected}",
         .None => "Wrong arguments: expected ${e.expected}",
     } } }
+}
+
+const TIMES: [str; 5] = ["modified", "there_modified", "deleted", "created", "finished"]
+
+/// `json` with times like `2026-12-28T10:12:00Z`, and null for those that aren't known. The API has milliseconds.
+fn dated(json: str) -> str {
+    let value = std.json.Value.parse(json) catch { _ => return json.clone() }
+    with_dates(value)
+}
+
+fn with_dates(value: std.json.Value) -> str {
+    match value {
+        .List { items } => {
+            let all: Vec<str> = []
+            for i in 0..items.len() { all.push(with_dates(items[i])) }
+            "[${std.text.join(all, ",")}]"
+        }
+        .Object { keys, values } => {
+            let all: Vec<str> = []
+            for i in 0..std.num.min(keys.len(), values.len()) {
+                all.push("${std.json.encode(keys[i])}:${if is_time(keys[i]) { date_of(values[i]) } else { with_dates(values[i]) }}")
+            }
+            "{${std.text.join(all, ",")}}"
+        }
+        _ => std.json.encode(value),
+    }
+}
+
+fn is_time(key: str) -> bool {
+    for time in TIMES { if time == key { return true } }
+    false
+}
+
+fn date_of(value: std.json.Value) -> str {
+    let .Some(ms) = value.as_i64() else { return std.json.encode(value) }
+    if ms == 0 { return "null" }
+    std.json.encode(std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1_000_000_000 }))
 }
 
 fn wrong(error: files.paths.Error) -> Wrong { Wrong { text: files.handlers.describe(error).2 } }
@@ -209,23 +272,81 @@ fn read_text(who: files.permissions.Access, args: ReadArgs) -> Vec<str> needs { 
     [text, "This is not all: it has ${found.size} bytes, and goes on at offset $next"]
 }
 
+/// The kind comes from what is in the file: its name can say anything.
+fn view_image(who: files.permissions.Access, given: std.json.Value) -> files.mcp.Content needs { files.services.Contents } fails { Wrong } {
+    let args: PathArgs = arguments<PathArgs>(given)?
+    let found = files.services.Contents.look(who, args.path) catch { e => fail wrong(e) }
+    if found.kind != "file" { fail wrong(.NotFile) }
+    let start = files.services.Contents.part(who, args.path, 0, 12) catch { e => fail wrong(e) }
+    let .Some(mime) = image_type(start) else { fail Wrong { text: "It isn't a PNG, JPEG, GIF or WebP picture" } }
+    if found.size > MAX_IMAGE { fail Wrong { text: "The picture is too large: it has ${found.size} bytes, and at most $MAX_IMAGE can be shown" } }
+    let bytes = files.services.Contents.part(who, args.path, 0, MAX_IMAGE) catch { e => fail wrong(e) }
+    .Image { data: std.enc.base64_str(bytes, .Standard), mime }
+}
+
+fn image_type(start: [u8]) -> Option<str> {
+    if has_at(start, 0, [137, 80, 78, 71, 13, 10, 26, 10]) { return .Some("image/png") }
+    if has_at(start, 0, [255, 216, 255]) { return .Some("image/jpeg") }
+    if has_at(start, 0, std.bytes.of_str("GIF8")) { return .Some("image/gif") }
+    if has_at(start, 0, std.bytes.of_str("RIFF")) && has_at(start, 8, std.bytes.of_str("WEBP")) { return .Some("image/webp") }
+    .None
+}
+
+fn has_at(bytes: [u8], at: u64, wanted: [u8]) -> bool {
+    if bytes.len() < at + wanted.len() { return false }
+    for i in 0..wanted.len() { if bytes[at + i] != wanted[i] { return false } }
+    true
+}
+
 fn is_inside_letter(byte: u8) -> bool { byte >= 128 && byte < 192 }
 
 /// Goes the way of an upload, so that nobody ever sees half of it.
-fn write_text(who: files.permissions.Access, args: WriteArgs) -> Vec<str> needs { files.services.Uploads } fails { Wrong } {
+fn write_text(who: files.permissions.Access, args: WriteArgs) -> Vec<str> needs { files.services.Contents, files.services.Uploads } fails { Wrong } {
     if args.text.len() > MAX_TEXT { fail Wrong { text: "At most $MAX_TEXT bytes" } }
-    let (folder, name) = files.paths.split(args.path) catch { e => fail wrong(e) }
     let choice: files.transfers.Choice = if args.replace { .Replace } else { .Fail }
-    let new = files.uploads.New { folder, name, size: args.text.len().to_i64(), modified: 0, choice }
+    [std.json.encode(Now { path: save(who, args.path, args.text, choice, .None)? })]
+}
+
+/// Changes a piece of a file. It is written as a new one, and the old one goes to the trash.
+fn edit_text(who: files.permissions.Access, args: EditArgs) -> Vec<str> needs { files.services.Contents, files.services.Uploads } fails { Wrong } {
+    if args.old_text.is_empty() { fail Wrong { text: "old_text is empty" } }
+    if args.old_text == args.new_text { fail Wrong { text: "old_text and new_text are the same" } }
+    let found = files.services.Contents.look(who, args.path) catch { e => fail wrong(e) }
+    if found.kind != "file" { fail wrong(.NotFile) }
+    // A file would take the place of the link, and what it leads to would stay as it is.
+    if found.is_link { fail Wrong { text: "It is a link: edit the file that it leads to" } }
+    if found.size > MAX_EDITED { fail Wrong { text: "The file is too large: it has ${found.size} bytes, and at most $MAX_EDITED can be edited" } }
+    let bytes = files.services.Contents.part(who, args.path, 0, found.size) catch { e => fail wrong(e) }
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail Wrong { text: "It isn't a text file" } }
+    if text.contains("\u{0}") { fail Wrong { text: "It isn't a text file" } }
+    let count = text.split(args.old_text).len() - 1
+    if count == 0 { fail Wrong { text: "old_text isn't in the file. It has to be exactly the same, with all spaces and line ends" } }
+    if count > 1 && !args.replace_all { fail Wrong { text: "old_text is in the file $count times: give more of the text around it, or set replace_all" } }
+    // Before it is made: a short text that is there often can become a very long one.
+    if text.len() - count * args.old_text.len() + count * args.new_text.len() > MAX_EDITED { fail Wrong { text: "The file would get larger than $MAX_EDITED bytes" } }
+    let path = save(who, args.path, text.replace(args.old_text, args.new_text), .Replace, .Some(found))?
+    [std.json.encode(Edited { path, replaced: count })]
+}
+
+/// Goes the way of an upload. When there is a `before`, the file has to be still as it was then.
+fn save(who: files.permissions.Access, path: str, text: str, choice: files.transfers.Choice, before: Option<files.contents.Found>) -> str
+    needs { files.services.Contents, files.services.Uploads } fails { Wrong } {
+    let (folder, name) = files.paths.split(path) catch { e => fail wrong(e) }
+    let new = files.uploads.New { folder, name, size: text.len().to_i64(), modified: 0, choice }
     let id = files.services.Uploads.create(who, new) catch { e => fail wrong(e) }
     let written = try {
-        if !args.text.is_empty() { let _ = files.services.Uploads.write(who, id, 0, std.bytes.of_str(args.text))? }
+        if !text.is_empty() { let _ = files.services.Uploads.write(who, id, 0, std.bytes.of_str(text))? }
+        if before is .Some(old) {
+            let now = files.services.Contents.look(who, path)?
+            if now.is_link || now.size != old.size || now.modified != old.modified { fail files.paths.Error.Changed }
+        }
         files.services.Uploads.finish(who, id, .None)?
     }
     match written {
-        .Ok(path) => [std.json.encode(Now { path })],
+        .Ok(there) => there,
         .Err(e) => {
             files.services.Uploads.cancel(who, id) ?? ()
+            if e == .Changed { fail Wrong { text: "Somebody changed the file meanwhile: read it again" } }
             fail wrong(e)
         }
     }
@@ -241,11 +362,11 @@ fn start(who: files.permissions.Access, kind: files.transfers.Kind, args: Transf
         _ => fail Wrong { text: "on_conflict is fail, skip, keep_both or replace" },
     }
     if args.paths.len() > MAX_PATHS { fail Wrong { text: "At most $MAX_PATHS at once" } }
-    [std.json.encode(files.services.Transfers.start(who, kind, args.paths, args.target, choice) catch { e => fail wrong(e) })]
+    [dated(std.json.encode(files.services.Transfers.start(who, kind, args.paths, args.target, choice) catch { e => fail wrong(e) }))]
 }
 
 fn shown(who: files.permissions.Access, id: i64) -> Vec<str> needs { files.services.Transfers } fails { Wrong } {
-    [std.json.encode(files.handlers.api.transfers.look(who, id) catch { e => fail wrong(e) })]
+    [dated(std.json.encode(files.handlers.api.transfers.look(who, id) catch { e => fail wrong(e) }))]
 }
 
 /// When nothing at all went well, that is an error.
