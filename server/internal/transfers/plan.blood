@@ -47,8 +47,9 @@ fn plan(mut run: Run) -> bool needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue }
     let failed = if fails_all { plan.conflicts } else { 0 }
     let conflicts = if fails_all { 0 } else { plan.conflicts }
     let finished = if fails_all { now_ms() } else { 0 }
+    let planned: i64 = if fails_all { 0 } else { 1 }
     let changed = sql"""
-        UPDATE transfers SET status = $status, planned = 1, position = 0, total_files = ${plan.files}, total_bytes = ${plan.bytes},
+        UPDATE transfers SET status = $status, planned = $planned, position = 0, total_files = ${plan.files}, total_bytes = ${plan.bytes},
             conflicts = $conflicts, failed = $failed, finished_at = $finished
         WHERE id = $id AND status = 'running'
     """.exec() catch { _ => fail .Storage }
@@ -70,13 +71,15 @@ fn plan_again(mut run: Run, mut plan: Plan) needs { std.sys.Fs, std.sys.Clock, s
         if items.is_empty() { return }
         for item in items {
             after = item.seq
-            if item.kind == "erase" {
-                plan.files += 1
-                push(run, mut plan, "erase", item.source, item.target, .None, .None)?
-            } else if item.error.is_empty() {
-                push(run, mut plan, item.kind, item.source, item.target, .None, .None)?
-            } else {
-                add(mut run, mut plan, item.source, item.target, false)?
+            match item.kind {
+                "leave" => if is_still_there(run.root, item) { push_leave(run, mut plan, item.source, item.target, (item.size, item.modified))? }
+                "erase" => {
+                    plan.files += 1
+                    push(run, mut plan, "erase", item.source, item.target, .None, .None)?
+                }
+                // What is in it went wrong too, and comes next.
+                "folder" => push(run, mut plan, "folder", item.source, item.target, .None, .None)?
+                _ => add(mut run, mut plan, item.source, item.target, false)?
             }
         }
     }
@@ -89,13 +92,11 @@ fn plan_top(mut run: Run, mut plan: Plan, source: str) needs { std.sys.Fs, std.s
         let target = files.paths.join(run.job.target, name)
         let is_here = folder == run.job.target
         if is_here && run.is_move() { "" } else {
-            let place = files.paths.real(run.root, run.job.target)?
             let found = look(run.root, source)?
-            if found.kind is .Dir && files.paths.is_inside(files.paths.real(run.root, source)?, place) { fail files.paths.Error.IntoItself }
             let there = look_if_there(run.root, target)?
             let is_itself = there is .Some(other) && files.changes.is_same(found, other)
-            // A copy next to the original gets a name of its own.
-            if is_itself && !run.is_move() { free_name(run.root, target, found.kind is .Dir)? } else { target }
+            // It is there already, through a link. A copy next to the original gets a name of its own.
+            if is_itself && run.is_move() { "" } else if is_itself { free_name(run.root, target, found.kind is .Dir)? } else { target }
         }
     }
     match result {
@@ -116,14 +117,17 @@ fn add(mut run: Run, mut plan: Plan, source: str, target: str, is_new: bool)
     }
     let there: Option<std.sys.Stat> = .None
     if !is_new {
+        if would_be_trash(run.root, target) { return push_failed(run, mut plan, source, target, .BadName)? }
         match try look_if_there(run.root, target) {
             .Ok(stat) => there = stat,
             .Err(e) => return push_failed(run, mut plan, source, target, e)?,
         }
     }
-    let stays = run.is_move() && is_on_disk_of(run.root, found, target)
+    let stays = run.is_move() && is_on_disk_of(run.root, source, found, target)
     match found.kind {
         .Dir => {
+            if there is .Some(other) && files.changes.is_same(found, other) { return }
+            if !is_new && is_into_itself(run.root, source, target) { return push_failed(run, mut plan, source, target, .IntoItself)? }
             if there is .None && stays {
                 plan.files += 1
                 return push(run, mut plan, "tree", source, target, .Some(found), .None)?
@@ -143,7 +147,7 @@ fn add(mut run: Run, mut plan: Plan, source: str, target: str, is_new: bool)
                 if entry.name.starts_with(files.paths.PART) { continue }
                 add(mut run, mut plan, files.paths.join(source, entry.name), files.paths.join(target, entry.name), there is .None)?
             }
-            if run.is_move() { push(run, mut plan, "leave", source, target, .None, .None)? }
+            if run.is_move() && number_of(found) is .Some(number) { push_leave(run, mut plan, source, target, number)? }
         }
         .File | .Symlink => {
             plan.files += 1
@@ -155,14 +159,41 @@ fn add(mut run: Run, mut plan: Plan, source: str, target: str, is_new: bool)
     }
 }
 
-/// Whether it can get to `target` by only changing its path.
-fn is_on_disk_of(root: str, found: std.sys.Stat, target: str) -> bool needs { std.sys.Fs } {
-    let folder = try {
-        let (folder, _name) = files.paths.split(target)?
-        let place = files.paths.real(root, folder)?
-        std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
+/// Whether what gets the name `target` would be taken for the trash.
+fn would_be_trash(root: str, target: str) -> bool needs { std.sys.Fs } {
+    let result = try {
+        let (folder, name) = files.paths.split(target)?
+        files.paths.is_trash(root, folder, name)?
     }
-    folder is .Ok(stat) && stat.dev == found.dev
+    result is .Ok(is_trash) && is_trash
+}
+
+/// Whether `target` is in the folder `source`, also through a link.
+fn is_into_itself(root: str, source: str, target: str) -> bool needs { std.sys.Fs } {
+    let result = try {
+        let (folder, _name) = files.paths.split(target)?
+        files.paths.is_inside(files.paths.real(root, source)?, files.paths.real(root, folder)?)
+    }
+    result is .Ok(is_inside) && is_inside
+}
+
+/// Whether what is `found` at `source` can get to `target` by only changing its path.
+fn is_on_disk_of(root: str, source: str, found: std.sys.Stat, target: str) -> bool needs { std.sys.Fs } {
+    let result = try {
+        let (from_folder, _name) = files.paths.split(source)?
+        let (to_folder, _name) = files.paths.split(target)?
+        let place = files.paths.real(root, to_folder)?
+        let stat = std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
+        stat.dev == found.dev && !is_other_mount(files.paths.real(root, from_folder)?, place)
+    }
+    result is .Ok(is_same) && is_same
+}
+
+/// One disk can be mounted twice, and nothing moves from one to the other. Linux says so before it looks for the file,
+/// so this asks with one that doesn't exist.
+fn is_other_mount(from: str, to: str) -> bool needs { std.sys.Fs } {
+    let moved = try std.sys.Fs.rename("$from/${files.paths.PART}none", "$to/${files.paths.PART}none")
+    moved is .Err(e) && files.paths.from_io(e) == .OtherDisk
 }
 
 fn list_folder(root: str, path: str) -> std.os.DirListing needs { std.sys.Fs } fails { files.paths.Error } {
@@ -180,6 +211,14 @@ fn push(run: Run, mut plan: Plan, kind: str, source: str, target: str, found: Op
     let (there_size, there_modified) = facts(there)
     append(run, mut plan, Item {
         seq: plan.seq, kind: kind.clone(), source: source.clone(), target: target.clone(), size, modified, there_size, there_modified, choice, error: "",
+    })?
+}
+
+/// `number` tells later whether it is still the same folder.
+fn push_leave(run: Run, mut plan: Plan, source: str, target: str, number: (i64, i64)) needs { sql.Db } fails { Halt } {
+    let (size, modified) = number
+    append(run, mut plan, Item {
+        seq: plan.seq, kind: "leave", source: source.clone(), target: target.clone(), size, modified, there_size: 0, there_modified: 0, choice: "", error: "",
     })?
 }
 

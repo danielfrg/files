@@ -80,7 +80,11 @@ fn go(root: str, id: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql
     }
     let result = try steps(mut run)
     if result is .Err(halt) {
-        if halt is .Closing { let _ = try save(mut run) }
+        if halt is .Closing {
+            let _ = try save(mut run)
+            // It didn't break the server.
+            let _ = sql"UPDATE transfers SET starts = 0 WHERE id = $id".exec() ?? 0
+        }
         fail halt
     }
     save(mut run)?
@@ -98,13 +102,14 @@ fn give_up(root: str, job: Job) needs { std.sys.Fs, std.sys.Clock, sql.Db } fail
     end(root, job.id, "failed")?
 }
 
-/// Writes down that it ended, and forgets the steps. After a failure those stay that are needed for trying again.
+/// Writes down that it ended, and forgets the steps. After a failure those stay that are needed for trying again. When
+/// this round wasn't written down yet, those are the ones of the last.
 fn end(root: str, id: i64, status: str) needs { std.sys.Fs, std.sys.Clock, sql.Db } fails { Halt } {
     if status != "done" { remove_part(root, id) }
     let keeps = status == "failed"
     let _ = sql"""
         DELETE FROM transfer_items WHERE transfer_id = $id
-            AND (NOT $keeps OR round < (SELECT round FROM transfers WHERE id = $id)
+            AND (NOT $keeps OR round < (SELECT round - (planned = 0) FROM transfers WHERE id = $id)
                 OR (error = '' AND kind <> 'leave' AND seq < (SELECT position FROM transfers WHERE id = $id)))
     """.exec() catch { _ => fail .Storage }
     let _ = sql"""
@@ -180,12 +185,16 @@ fn try_step(mut run: Run, item: Item) -> Result<Step, files.paths.Error>
 fn step(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { files.paths.Error } {
     match item.kind {
-        "folder" => make_folder(run.root, item.target)?
+        "folder" => {
+            make_folder(run.root, item.target)?
+            if run.is_move() { sync_folder_of(run.root, item.target)? }
+        }
         "leave" => {
-            // It stays when something is still in it. When it is tried again, it can be gone, and the folder it was in too.
-            let (folder, name) = files.paths.split(item.source)?
-            let left = try files.paths.in_folder(run.root, folder) { place => { std.sys.Fs.remove("$place/$name") ?? () } }
-            if left is .Err(e) && e != .NotFound { fail e }
+            // It stays when something is still in it, and when something else has its name now.
+            if is_still_there(run.root, item) {
+                let (folder, name) = files.paths.split(item.source)?
+                files.paths.in_folder(run.root, folder) { place => { std.sys.Fs.remove("$place/$name") ?? () } }?
+            }
         }
         "tree" => {
             if run.is_resumed && is_moved(run.root, item)? { return .Done }
@@ -204,6 +213,19 @@ fn make_folder(root: str, path: str) needs { std.sys.Fs } fails { files.paths.Er
         if e == .Exists && look(root, path)?.kind is .Dir { return }
         fail e
     }
+}
+
+/// Whether the folder that was emptied is what has its name. Its number and that of its disk are in `size` and `modified`.
+fn is_still_there(root: str, item: Item) -> bool needs { std.sys.Fs } {
+    let now = try look(root, item.source)
+    now is .Ok(stat) && stat.kind is .Dir && number_of(stat) is .Some(number) && number == (item.size, item.modified)
+}
+
+/// None when the disk has no numbers.
+fn number_of(stat: std.sys.Stat) -> Option<(i64, i64)> {
+    let .Some(id) = stat.file_id() else { return .None }
+    let most = std.i64.MAX.to_u64()
+    .Some(((id.low & most).to_i64(), (id.dev & most).to_i64()))
 }
 
 /// Whether it isn't where it was, and is where it should be.
@@ -230,7 +252,7 @@ fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
     if look_if_there(run.root, target)? is .Some(there) {
         if run.is_resumed && is_copy(run.root, item, found, there)? && (item.choice.is_empty() || !run.is_move()) {
             // It was copied, and only that wasn't saved.
-            if run.is_move() { remove_source(run.root, item.source, found)? }
+            if run.is_move() { remove_source(run.root, item.source, found, target)? }
             return .Done
         }
         match item.choice {
@@ -240,7 +262,7 @@ fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
                 if files.changes.is_same(found, there) {
                     // Moved, but for its old name.
                     if run.is_resumed && run.is_move() && !is_one_place(run.root, item.source, target)? {
-                        remove_source(run.root, item.source, found)?
+                        remove_source(run.root, item.source, found, target)?
                         return .Done
                     }
                     return .Skipped
@@ -251,7 +273,7 @@ fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
         }
     }
 
-    if run.is_move() && is_on_disk_of(run.root, found, target) {
+    if run.is_move() && is_on_disk_of(run.root, item.source, found, target) {
         let moved = try place(run, item.source, target, replaces)
         if moved is .Ok(_) { return .Done }
         // The same disk can be there twice.
@@ -266,7 +288,7 @@ fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
         remove_part_in(run.root, run.job.id, folder)
         fail e
     }
-    if run.is_move() { remove_source(run.root, item.source, found)? }
+    if run.is_move() { remove_source(run.root, item.source, found, target)? }
     .Done
 }
 
@@ -285,8 +307,9 @@ fn is_copy(root: str, item: Item, found: std.sys.Stat, there: std.sys.Stat) -> b
     found.len == there.len && found.modified.ns / 1_000_000_000 == there.modified.ns / 1_000_000_000
 }
 
-/// Takes away what was copied to another disk, unless somebody changed it in the meantime.
-fn remove_source(root: str, path: str, copied: std.sys.Stat) needs { std.sys.Fs } fails { files.paths.Error } {
+/// Takes away what was copied to `target` on another disk, unless somebody changed it in the meantime.
+fn remove_source(root: str, path: str, copied: std.sys.Stat, target: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    sync_folder_of(root, target)?
     let (folder, name) = files.paths.split(path)?
     files.paths.in_folder(root, folder) { place =>
         let now = std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) }
@@ -315,6 +338,12 @@ fn place(run: Run, source: str, target: str, replaces: bool)
         if !old.is_empty() { let _ = files.trash.restore(run.root, [old]) }
         fail e
     }
+}
+
+/// The name of `path` has to be on its disk before the original goes: the power can go off. Not every disk can do this.
+fn sync_folder_of(root: str, path: str) needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, _name) = files.paths.split(path)?
+    files.paths.in_folder(root, folder) { place => { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(place)) ?? () } }?
 }
 
 fn leads_to(root: str, link: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {

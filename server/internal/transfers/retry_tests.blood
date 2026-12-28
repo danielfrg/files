@@ -1,0 +1,191 @@
+/// Trying again, and folders that aren't what they were. What people have must stay, whatever it is called.
+namespace files.transfers
+
+/// `to` is another mount of the same disk: only moving something there tells.
+layer TwoMounts: std.sys.Fs needs { std.sys.Fs } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if is_in_to(from) != is_in_to(to) { fail std.sys.io_of(std.os.EXDEV, from) }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if is_in_to(from.to_str() ?? "") != is_in_to(to.to_str() ?? "") { fail std.sys.io_of(std.os.EXDEV, "link") }
+        std.sys.Fs.link_os(from, to)?
+    }
+    ..
+}
+
+/// No folder can be made.
+layer NoFolders: std.sys.Fs needs { std.sys.Fs } {
+    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, path) }
+    ..
+}
+
+/// Originals can't be removed before the folder with the copy is on the disk.
+layer SyncedFirst: std.sys.Fs needs { std.sys.Fs } {
+    let is_synced: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        if is_in_to("${dir.to_str() ?? ""}/x") { std.sync.Shared.with_mutex(is_synced, { mut s => { s = true } }) }
+        std.sys.Fs.sync_dir_os(dir)?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        let is_original = path.ends_with("/film.mkv") && !is_in_to(path)
+        if is_original && !std.sync.Shared.with_mutex(is_synced, { mut s => s }) { fail std.sys.io_of(std.os.EPERM, path) }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+/// Moves `/shows` to another disk and fails with `/film.mkv`, so that it can be tried again.
+fn moves_half(root: str) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { std.sys.IoError, files.paths.Error } {
+    std.sys.Fs.create_dir("$root/to/film.mkv")?
+    let done = does(root, .Move, ["/shows", "/film.mkv"], "/to", .Replace)?
+    assert (done.status, done.failed) == ("failed", 1)
+    std.sys.Fs.remove_tree("$root/to/film.mkv")?
+    done.id
+}
+
+const MOVED: str = "to/ to/film.mkv=film to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+
+fn again(root: str, id: i64, choice: Choice) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { files.paths.Error } {
+    retry(id, choice)?
+    assert run(root, id) is .Ok(_)
+    "${show(id)?.status} ${wrong(id)?}"
+}
+
+test "trying again leaves a new file with the name of a folder that was moved" {
+    provide { Fresh } { provide { TwoDisks } {
+        with_root { root =>
+            let id = moves_half(root)?
+            std.sys.write_text("$root/shows", "new")?
+            assert again(root, id, .Ask)? == "done "
+            assert tree(root)? == "link>film.mkv shows=new $MOVED"
+        }?
+    } }
+}
+
+test "trying again leaves a new folder with the name of one that was moved" {
+    provide { Fresh } { provide { TwoDisks } {
+        with_root { root =>
+            let id = moves_half(root)?
+            std.sys.Fs.create_dir("$root/shows")?
+            assert again(root, id, .Ask)? == "done "
+            assert tree(root)? == "link>film.mkv shows/ $MOVED"
+        }?
+    } }
+}
+
+test "a folder that is moved onto itself through a link stays" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.Fs.make_dir_all("$root/shows/empty/deep")?
+            std.sys.Fs.symlink(".", "$root/here")?
+            let before = tree(root)?
+            let done = does(root, .Move, ["/shows"], "/here", .Skip)?
+            assert (done.status, done.conflicts) == ("done", 0)
+            assert tree(root)? == before
+        }?
+    }
+}
+
+test "after a folder that couldn't be made, trying again does each file once" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = create(root, .Copy, ["/shows"], "/to", .Ask, "ada")?.id
+            provide { NoFolders } { assert run(root, id) is .Ok(_) }
+            assert show(id)?.status == "failed"
+            assert again(root, id, .Ask)? == "done "
+            assert (show(id)?.total_files, show(id)?.done_files) == (2, 2)
+            assert tree(root)? == "$BEFORE to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+        }?
+    }
+}
+
+test "one that was given up while it was tried again can be tried again" {
+    provide { Fresh } {
+        with_root { root =>
+            let id = create(root, .Copy, ["/film.mkv"], "/to", .Ask, "ada")?.id
+            provide { IsFull } { provide { Watched } { assert run(root, id) is .Ok(_) } }
+            // While it did the steps, and then while it wrote them down.
+            for planned in [1i64, 0] {
+                retry(id, .Ask)?
+                if planned == 1 { provide { IsFull } { provide { Watched } { assert run(root, id) is .Ok(_) } } }
+                let _ = sql"UPDATE transfers SET status = 'running', starts = 5, position = 0, planned = $planned WHERE id = $id".exec()?
+                assert run(root, id) is .Ok(_)
+                assert show(id)?.status == "failed"
+            }
+            assert again(root, id, .Ask)? == "done "
+            assert tree(root)? == "$BEFORE to/film.mkv=film"
+        }?
+    }
+}
+
+test "folders move between two mounts of one disk" {
+    provide { Fresh } { provide { TwoMounts } {
+        with_root { root =>
+            let done = does(root, .Move, ["/film.mkv", "/shows"], "/to", .Ask)?
+            assert wrong(done.id)? == ""
+            assert (done.status, done.done_bytes, done.total_bytes) == ("done", 6, 6)
+            assert tree(root)? == "link>film.mkv $MOVED"
+        }?
+    } }
+}
+
+test "a question comes before what went wrong" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.Fs.create_dir("$root/to/shows")?
+            std.sys.write_text("$root/to/shows/one", "in the way")?
+            std.sys.write_text("$root/to/shows/z", "old")?
+            std.sys.write_text("$root/shows/z", "new")?
+            let asks = does(root, .Copy, ["/shows"], "/to", .Ask)?
+            assert (asks.status, asks.conflicts) == ("asking", 1)
+            assert problems(asks.id, 1)?[0].source == "/shows/z"
+        }?
+    }
+}
+
+test "a folder doesn't go into itself when it is tried again" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.Fs.symlink("shows/one", "$root/in")?
+            let before = tree(root)?
+            let id = does(root, .Copy, ["/shows"], "/in", .Ask)?.id
+            assert wrong(id)? == "/shows:IntoItself"
+            assert again(root, id, .Ask)? == "failed /shows:IntoItself"
+            assert tree(root)? == before
+        }?
+    }
+}
+
+test "nothing takes the place of the trash" {
+    provide { Fresh } {
+        with_root { root =>
+            std.sys.Fs.create_dir("$root/shows/.files-trash")?
+            let id = does(root, .Move, ["/shows/.files-trash"], "/", .Ask)?.id
+            assert wrong(id)? == "/shows/.files-trash:BadName"
+            assert again(root, id, .Ask)? == "failed /shows/.files-trash:BadName"
+            assert std.sys.Fs.exists("$root/shows/.files-trash")?
+        }?
+    }
+}
+
+test "the original goes when the copy is safe on the other disk" {
+    provide { Fresh } { provide { TwoDisks } { provide { SyncedFirst } {
+        with_root { root =>
+            let done = does(root, .Move, ["/film.mkv"], "/to", .Ask)?
+            assert wrong(done.id)? == ""
+            assert done.status == "done"
+        }?
+    } } }
+}
+
+test "stopping the server on purpose isn't held against a transfer" {
+    provide { Fresh } {
+        with_root { root =>
+            write_big(root)?
+            let id = create(root, .Copy, ["/big"], "/to", .Ask, "ada")?.id
+            provide { Closes } { provide { Watched } { assert run(root, id) is .Err(.Closing) } }
+            assert sql"SELECT starts FROM transfers WHERE id = $id".scalar<i64>()? == 0
+        }?
+    }
+}

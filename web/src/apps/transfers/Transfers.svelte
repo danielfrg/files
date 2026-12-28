@@ -30,6 +30,12 @@
     transfers.look();
   }
 
+  function again({ id }: Transfer) {
+    // The next time it can be something else that goes wrong.
+    if (opened?.id === id) opened = undefined;
+    void act("Not tried again", () => retryTransfer(id));
+  }
+
   async function toggle({ id }: Transfer) {
     if (opened?.id === id) return void (opened = undefined);
     await act("The files couldn't be loaded", async () => {
@@ -65,7 +71,7 @@
           {#if transfer.status === "asking"}
             <Button onclick={() => (transfers.asking = transfer.id)}>Answer</Button>
           {:else if transfer.status === "failed"}
-            <Button onclick={() => act("Not tried again", () => retryTransfer(transfer.id))}>Try again</Button>
+            <Button onclick={() => again(transfer)}>Try again</Button>
           {/if}
           {#if isActive(transfer)}
             <Button disabled={transfer.status === "stopping"} onclick={() => act("Not cancelled", () => cancelTransfer(transfer.id))}>Cancel</Button>

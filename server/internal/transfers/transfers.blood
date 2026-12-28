@@ -171,12 +171,12 @@ pub fn show(id: i64) -> Transfer needs { sql.Db } fails { files.paths.Error } {
     found[0].clone()
 }
 
-/// The first files that wait for an answer, or that went wrong.
+/// The first files that wait for an answer, and then those that went wrong.
 pub fn problems(id: i64, limit: i64) -> Vec<Item> needs { sql.Db } fails { files.paths.Error } {
     sql"""
         SELECT seq, kind, source, target, size, modified, there_size, there_modified, choice, error FROM transfer_items
         WHERE transfer_id = $id AND round = (SELECT round FROM transfers WHERE id = $id) AND (choice = 'ask' OR error <> '')
-        ORDER BY seq LIMIT $limit
+        ORDER BY error <> '', seq LIMIT $limit
     """.query_as<Item>() catch { _ => fail .Failed }
 }
 
@@ -216,9 +216,9 @@ pub fn cancel(id: i64) needs { std.sys.Clock, sql.Db } fails { files.paths.Error
 
 /// Tries again what went wrong. Nothing else is done twice.
 pub fn retry(id: i64, choice: Choice) needs { sql.Db, Queue } fails { files.paths.Error } {
-    // When nothing was done yet, it starts from the beginning.
+    // When the steps weren't written down, or none of them was allowed, it writes them again.
     let changed = sql"""
-        UPDATE transfers SET status = 'waiting', round = round + (position > 0), planned = 0, position = 0, starts = 0,
+        UPDATE transfers SET status = 'waiting', round = round + planned, planned = 0, position = 0, starts = 0,
             choice = ${choice_word(choice)}, total_files = 0, done_files = 0, total_bytes = 0, done_bytes = 0, failed = 0,
             skipped = 0, conflicts = 0, finished_at = 0
         WHERE id = $id AND status = 'failed'
