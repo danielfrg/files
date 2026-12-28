@@ -182,9 +182,10 @@ fn step(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
     match item.kind {
         "folder" => make_folder(run.root, item.target)?
         "leave" => {
-            // It stays when something is still in it.
+            // It stays when something is still in it. When it is tried again, it can be gone, and the folder it was in too.
             let (folder, name) = files.paths.split(item.source)?
-            files.paths.in_folder(run.root, folder) { place => { std.sys.Fs.remove("$place/$name") ?? () } }?
+            let left = try files.paths.in_folder(run.root, folder) { place => { std.sys.Fs.remove("$place/$name") ?? () } }
+            if left is .Err(e) && e != .NotFound { fail e }
         }
         "tree" => {
             if run.is_resumed && is_moved(run.root, item)? { return .Done }
@@ -227,7 +228,7 @@ fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
     let target = item.target.clone()
     let replaces = false
     if look_if_there(run.root, target)? is .Some(there) {
-        if run.is_resumed && is_copy(found, there) && (item.choice.is_empty() || !run.is_move()) {
+        if run.is_resumed && is_copy(run.root, item, found, there)? && (item.choice.is_empty() || !run.is_move()) {
             // It was copied, and only that wasn't saved.
             if run.is_move() { remove_source(run.root, item.source, found)? }
             return .Done
@@ -276,9 +277,12 @@ fn is_one_place(root: str, a: str, b: str) -> bool needs { std.sys.Fs } fails { 
     files.paths.real(root, folder)? == files.paths.real(root, other_folder)? && std.text.lower(name) == std.text.lower(other_name)
 }
 
-/// Whether `there` can only be the copy of `found`. Not every disk keeps parts of a second.
-fn is_copy(found: std.sys.Stat, there: std.sys.Stat) -> bool {
-    found.kind == there.kind && found.len == there.len && found.modified.ns / 1_000_000_000 == there.modified.ns / 1_000_000_000
+/// Whether what is `there` can only be the copy of `found`. A copied file has the time of the original, and a link doesn't.
+fn is_copy(root: str, item: Item, found: std.sys.Stat, there: std.sys.Stat) -> bool needs { std.sys.Fs } fails { files.paths.Error } {
+    if found.kind != there.kind { return false }
+    if found.kind is .Symlink { return leads_to(root, item.source)? == leads_to(root, item.target)? }
+    // Not every disk keeps parts of a second.
+    found.len == there.len && found.modified.ns / 1_000_000_000 == there.modified.ns / 1_000_000_000
 }
 
 /// Takes away what was copied to another disk, unless somebody changed it in the meantime.
@@ -313,15 +317,17 @@ fn place(run: Run, source: str, target: str, replaces: bool)
     }
 }
 
+fn leads_to(root: str, link: str) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+    let (folder, name) = files.paths.split(link)?
+    files.paths.in_folder(root, folder) { place => std.sys.Fs.read_link("$place/$name") catch { e => fail files.paths.from_io(e) } }?
+}
+
 fn copy_link(root: str, source: str, part: str) needs { std.sys.Fs } fails { files.paths.Error } {
-    let (from_folder, from_name) = files.paths.split(source)?
     let (to_folder, to_name) = files.paths.split(part)?
-    let leads_to = files.paths.in_folder(root, from_folder) { from =>
-        std.sys.Fs.read_link("$from/$from_name") catch { e => fail files.paths.from_io(e) }
-    }?
+    let goal = leads_to(root, source)?
     files.paths.in_folder(root, to_folder) { to =>
         std.sys.Fs.remove("$to/$to_name") ?? ()
-        std.sys.Fs.symlink(leads_to, "$to/$to_name") catch { e => fail files.paths.from_io(e) }
+        std.sys.Fs.symlink(goal, "$to/$to_name") catch { e => fail files.paths.from_io(e) }
     }?
 }
 

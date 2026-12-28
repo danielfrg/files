@@ -148,7 +148,7 @@ test "a move that was stopped anywhere ends as if it wasn't" {
 
 test "keeping both never loses one, wherever it was stopped" {
     provide { std.sys.Host } {
-        at_every_step(.Move, .KeepBoth, true) { after, gone =>
+        at_every_step(.Move, .KeepBoth, true) { after, _gone =>
             assert after.contains("to/film.mkv=old ")
             assert after.contains("to/shows/b=old b ")
             assert after.contains("to/film (2).mkv=film ")
@@ -168,6 +168,7 @@ test "a move to another disk that was stopped anywhere loses nothing" {
                 assert after.contains("to/shows/b (2)=b")
                 assert after.contains("to/shows/one/a=a")
                 assert after.contains("to/link>film.mkv")
+                assert !after.contains("link (2)")
             }?
         }
     }

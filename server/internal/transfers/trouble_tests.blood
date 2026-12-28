@@ -5,7 +5,11 @@ namespace files.transfers
 layer TwoDisks: std.sys.Fs needs { std.sys.Fs } {
     fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
         let stat = std.sys.Fs.stat(path)?
-        if is_in_to(path) { stat.dev += 1 }
+        if is_in_to(path) {
+            stat.dev += 1
+            // Made just now, and the original a while ago.
+            if stat.kind is .Symlink { stat.modified = std.time.Timestamp { ns: stat.modified.ns + 60_000_000_000 } }
+        }
         stat
     }
     fn rename(from: str, to: str) fails { std.sys.IoError } {
@@ -74,6 +78,24 @@ test "moving to another disk copies, and then takes away" {
                 let done = does(root, .Move, ["/film.mkv", "/shows", "/link"], "/to", .Ask)?
                 assert (done.status, done.done_files, done.done_bytes) == ("done", 4, 6)
                 assert tree(root)? == "to/ to/film.mkv=film to/link>film.mkv to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
+            }?
+        }
+    }
+}
+
+test "trying again after moving folders to another disk only does what is left" {
+    provide { Fresh } {
+        provide { TwoDisks } {
+            with_root { root =>
+                std.sys.Fs.create_dir("$root/to/film.mkv")?
+                let done = does(root, .Move, ["/shows", "/film.mkv"], "/to", .Replace)?
+                assert (done.status, done.failed) == ("failed", 1)
+                std.sys.Fs.remove_tree("$root/to/film.mkv")?
+                retry(done.id, .Replace)?
+                assert run(root, done.id) is .Ok(_)
+                assert wrong(done.id)? == ""
+                assert show(done.id)?.status == "done"
+                assert tree(root)? == "link>film.mkv to/ to/film.mkv=film to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
             }?
         }
     }
