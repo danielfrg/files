@@ -58,7 +58,7 @@ fn plan(mut run: Run) -> bool needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue }
     status == "running"
 }
 
-/// What went wrong in the last round, and the folders that are taken away after moving what was in them.
+/// What went wrong in the last round, and the folders that stayed because of it.
 fn plan_again(mut run: Run, mut plan: Plan) needs { std.sys.Fs, std.sys.Clock, sql.Db, Queue } fails { Halt } {
     let id = run.job.id
     let last = run.job.round - 1
@@ -66,7 +66,7 @@ fn plan_again(mut run: Run, mut plan: Plan) needs { std.sys.Fs, std.sys.Clock, s
     while true {
         let items = sql"""
             SELECT seq, kind, source, target, size, modified, there_size, there_modified, choice, error FROM transfer_items
-            WHERE transfer_id = $id AND round = $last AND seq > $after AND (error <> '' OR kind = 'leave') ORDER BY seq LIMIT $PAGE
+            WHERE transfer_id = $id AND round = $last AND seq > $after AND (error <> '' OR choice = 'stays') ORDER BY seq LIMIT $PAGE
         """.query_as<Item>() catch { _ => fail .Storage }
         if items.is_empty() { return }
         for item in items {

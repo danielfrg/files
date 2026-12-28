@@ -68,7 +68,7 @@ pub struct Item {
     /// The file that has the name already.
     there_size: i64,
     there_modified: i64,
-    /// Empty when nothing had the name.
+    /// Empty when nothing had the name. `stays` for a folder that couldn't be left yet.
     choice: str,
     /// Empty when nothing went wrong.
     error: str,

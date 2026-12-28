@@ -35,6 +35,16 @@ layer SyncedFirst: std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
+/// A new folder gets the number of one that was removed, as on many disks.
+layer SameNumbers: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let stat = std.sys.Fs.stat(path)?
+        if stat.kind is .Dir { stat.inode = 7 }
+        stat
+    }
+    ..
+}
+
 /// Moves `/shows` to another disk and fails with `/film.mkv`, so that it can be tried again.
 fn moves_half(root: str) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db, Queue } fails { std.sys.IoError, files.paths.Error } {
     std.sys.Fs.create_dir("$root/to/film.mkv")?
@@ -64,12 +74,25 @@ test "trying again leaves a new file with the name of a folder that was moved" {
 }
 
 test "trying again leaves a new folder with the name of one that was moved" {
-    provide { Fresh } { provide { TwoDisks } {
+    provide { Fresh } { provide { TwoDisks } { provide { SameNumbers } {
         with_root { root =>
             let id = moves_half(root)?
             std.sys.Fs.create_dir("$root/shows")?
             assert again(root, id, .Ask)? == "done "
             assert tree(root)? == "link>film.mkv shows/ $MOVED"
+        }?
+    } } }
+}
+
+test "a folder that stayed because of what went wrong goes when that is done" {
+    provide { Fresh } { provide { TwoDisks } {
+        with_root { root =>
+            std.sys.Fs.make_dir_all("$root/to/shows/b")?
+            let done = does(root, .Move, ["/shows"], "/to", .Replace)?
+            assert (wrong(done.id)?, tree(root)?.contains(" shows/b=b ")) == ("/shows/b:Exists", true)
+            std.sys.Fs.remove("$root/to/shows/b")?
+            assert again(root, done.id, .Ask)? == "done "
+            assert tree(root)? == "film.mkv=film link>film.mkv to/ to/shows/ to/shows/b=b to/shows/one/ to/shows/one/a=a"
         }?
     } }
 }

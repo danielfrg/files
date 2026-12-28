@@ -98,6 +98,10 @@ fn give_up(root: str, job: Job) needs { std.sys.Fs, std.sys.Clock, sql.Db } fail
         UPDATE transfer_items SET error = 'Failed'
         WHERE transfer_id = ${job.id} AND round = ${job.round} AND seq >= ${job.position} AND error = '' AND kind <> 'leave'
     """.exec() catch { _ => fail .Storage }
+    let _ = sql"""
+        UPDATE transfer_items SET choice = 'stays'
+        WHERE transfer_id = ${job.id} AND round = ${job.round} AND seq >= ${job.position} AND kind = 'leave'
+    """.exec() catch { _ => fail .Storage }
     let _ = sql"UPDATE transfers SET failed = failed + ${std.num.max(left, 1)} WHERE id = ${job.id}".exec() catch { _ => fail .Storage }
     end(root, job.id, "failed")?
 }
@@ -193,7 +197,11 @@ fn step(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
             // It stays when something is still in it, and when something else has its name now.
             if is_still_there(run.root, item) {
                 let (folder, name) = files.paths.split(item.source)?
-                files.paths.in_folder(run.root, folder) { place => { std.sys.Fs.remove("$place/$name") ?? () } }?
+                let left = files.paths.in_folder(run.root, folder) { place => try std.sys.Fs.remove("$place/$name") }?
+                // Trying again takes it away then. One that is gone isn't looked for again: a new one can be just like it.
+                if left is .Err(_) {
+                    let _ = sql"UPDATE transfer_items SET choice = 'stays' WHERE transfer_id = ${run.job.id} AND round = ${run.job.round} AND seq = ${item.seq}".exec() ?? 0
+                }
             }
         }
         "tree" => {
