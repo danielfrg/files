@@ -25,6 +25,7 @@ pub fn describe(error: files.paths.Error) -> (u16, str, str) {
         .NotFound | .Outside => (404, "not_found", "It isn't there"),
         .NotAllowed => (403, "not_allowed", "The server may not open it"),
         .NotFolder => (422, "not_folder", "It isn't a folder"),
+        .NotFile => (422, "not_file", "It isn't a file"),
         .Exists => (409, "exists", "There is already something with this name"),
         .BadName => (422, "bad_name", "This name can't be used"),
         .OtherDisk => (409, "other_disk", "It is on another disk"),

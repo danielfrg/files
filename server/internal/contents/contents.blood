@@ -1,0 +1,175 @@
+/// What is in files, for looking at them and for downloads.
+namespace files.contents
+
+pub struct Found {
+    name: str,
+    /// `folder` or `file`.
+    kind: str,
+    size: u64,
+    /// Nanoseconds since 1970.
+    modified: i64,
+}
+
+/// The file or folder at `path`, also through a link.
+pub fn look(root: str, path: str) -> Found needs { std.sys.Fs } fails { files.paths.Error } {
+    let place = files.paths.real(root, path)?
+    let stat = std.sys.Fs.stat(place) catch { e => fail files.paths.from_io(e) }
+    let name = if path == "/" { "files" } else { files.paths.split(path)?.1 }
+    match stat.kind {
+        .File => Found { name, kind: "file", size: stat.len, modified: stat.modified.ns },
+        .Dir => Found { name, kind: "folder", size: 0, modified: stat.modified.ns },
+        _ => fail .Special,
+    }
+}
+
+/// At most `len` bytes of the file `path`, from `start` on.
+pub fn part(root: str, path: str, start: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { files.paths.Error } {
+    let file = open(root, path)?
+    defer std.sys.Fs.close_quiet(move file)
+    let into = std.bytes.Bytes.with_capacity(len)
+    while into.len() < len {
+        let count = std.sys.Fs.read_at(file, start + into.len(), len - into.len(), mut into) catch { e => fail files.paths.from_io(e) }
+        if count == 0 { break }
+    }
+    std.bytes.Bytes.into_vec(move into)
+}
+
+/// Opens the file `path` to read it. It is in the root also when somebody puts a link in its place meanwhile.
+fn open(root: str, path: str) -> std.os.Fd needs { std.sys.Fs } fails { files.paths.Error } {
+    let place = files.paths.real(root, path)?
+    let file = std.sys.Fs.open(place, .ReadNonBlockNoFollow) catch { e => fail files.paths.from_io(e) }
+    let checked = try {
+        let stat = std.sys.Fs.stat_fd(file) catch { e => fail files.paths.from_io(e) }
+        if !(stat.kind is .File) { fail files.paths.Error.NotFile }
+        // Only Linux can say what was opened.
+        let way = "/proc/self/fd/${file.borrow().raw_fd()}"
+        let there = std.sys.Fs.resolve(way) ?? way
+        let top = std.sys.Fs.resolve(root) catch { e => fail files.paths.from_io(e) }
+        if there != way && !files.paths.is_open(top, there) { fail files.paths.Error.Outside }
+    }
+    if checked is .Err(e) {
+        std.sys.Fs.close_quiet(move file)
+        fail e
+    }
+    file
+}
+
+/// Reads for the streams, until they are closed.
+pub fn work(root: str) needs { files.streams.Streams, std.sys.Fs } {
+    while files.streams.Streams.next() is .Some(job) {
+        let result = try send(root, job)
+        files.streams.Streams.end(job.id, result is .Ok(_))
+    }
+}
+
+/// Why a stream ends too early.
+@derive(Copy)
+enum Stopped { Broken, Unwanted }
+
+fn send(root: str, job: files.streams.Job) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
+    match job.source {
+        .File { path, start, end, size, modified } => {
+            let file = open(root, path) catch { _ => fail .Broken }
+            defer std.sys.Fs.close_quiet(move file)
+            let stat = std.sys.Fs.stat_fd(file) catch { _ => fail .Broken }
+            // Another file with this name would be glued to the first part of the old one.
+            if stat.len != size || stat.modified.ns != modified { fail .Broken }
+            let at = start
+            while at < end {
+                let chunk = read(file, at, std.num.min(end - at, files.streams.CHUNK))?
+                at += chunk.len()
+                if !files.streams.Streams.give(job.id, move chunk) { fail .Unwanted }
+            }
+        }
+        .Zip { paths } => send_zip(root, job.id, paths)?
+    }
+}
+
+/// Exactly `len` bytes.
+fn read(file: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { Stopped } {
+    let into = std.bytes.Bytes.with_capacity(len)
+    while into.len() < len {
+        let count = std.sys.Fs.read_at(file, at + into.len(), len - into.len(), mut into) catch { _ => fail .Broken }
+        if count == 0 { fail .Broken }
+    }
+    std.bytes.Bytes.into_vec(move into)
+}
+
+/// A zip on its way.
+struct Sending { id: u64, zip: Zip, out: std.bytes.Bytes, missing: Vec<str> }
+
+fn send_zip(root: str, id: u64, paths: [str]) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
+    let sending = Sending { id, zip: Zip.new(), out: std.bytes.Bytes.new(), missing: [] }
+    for path in paths {
+        let found = look(root, path) catch { _ => {
+            sending.missing.push(path.clone())
+            continue
+        } }
+        if found.kind == "folder" { add_folder(mut sending, root, path, found.name, found.modified)? } else { add_file(mut sending, root, path, found.name)? }
+    }
+    if !sending.missing.is_empty() { add_missing(mut sending)? }
+    finish_zip(sending.zip, mut sending.out)
+    flush(mut sending)?
+}
+
+fn add_folder(mut sending: Sending, root: str, path: str, name: str, modified: i64)
+    needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
+    let query = files.folders.Query { path: path.clone(), sort: .Name, descending: false, offset: 0, limit: std.u64.MAX }
+    let listing = files.folders.list(root, query) catch { _ => {
+        sending.missing.push(path.clone())
+        return
+    } }
+    let begun = begin(mut sending.zip, name, 0, modified / 1_000_000_000, true, mut sending.out)
+    finish_file(mut sending.zip, begun, 0, mut sending.out)
+    for entry in listing.entries {
+        let inside = files.paths.join(path, entry.name)
+        let its_name = "$name/${entry.name}"
+        match entry.kind {
+            "file" => add_file(mut sending, root, inside, its_name)?,
+            // A link to a folder could lead back to this one.
+            "folder" => if is_link(root, path, entry.name) { sending.missing.push(inside) } else { add_folder(mut sending, root, inside, its_name, entry.modified * 1_000_000)? },
+            _ => sending.missing.push(inside),
+        }
+    }
+}
+
+fn is_link(root: str, folder: str, name: str) -> bool needs { std.sys.Fs } {
+    let there = try files.paths.in_folder(root, folder) { place => std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) } }
+    !(there is .Ok(stat) && stat.kind is .Dir)
+}
+
+/// One that can't be opened doesn't stop the others.
+fn add_file(mut sending: Sending, root: str, path: str, name: str) needs { files.streams.Streams, std.sys.Fs } fails { Stopped } {
+    let file = open(root, path) catch { _ => {
+        sending.missing.push(path.clone())
+        return
+    } }
+    defer std.sys.Fs.close_quiet(move file)
+    let stat = std.sys.Fs.stat_fd(file) catch { _ => fail .Broken }
+    let begun = begin(mut sending.zip, name, stat.len, stat.modified.ns / 1_000_000_000, false, mut sending.out)
+    let crc = 0u32
+    let at = 0u64
+    while at < stat.len {
+        let chunk = read(file, at, std.num.min(stat.len - at, files.streams.CHUNK))?
+        at += chunk.len()
+        crc = std.hash.crc32_from(crc, chunk)
+        sending.out.push_bytes(chunk)
+        if sending.out.len() >= files.streams.CHUNK { flush(mut sending)? }
+    }
+    finish_file(mut sending.zip, begun, crc, mut sending.out)
+}
+
+/// Nobody should think that a zip has everything when it hasn't.
+fn add_missing(mut sending: Sending) needs { files.streams.Streams } fails { Stopped } {
+    let text = "These couldn't be put in the zip:\n\n${std.text.join(sending.missing, "\n")}\n"
+    let begun = begin(mut sending.zip, "Not in this zip.txt", text.len(), 0, false, mut sending.out)
+    sending.out.push_str(text)
+    finish_file(mut sending.zip, begun, std.hash.crc32(text), mut sending.out)
+    if sending.out.len() >= files.streams.CHUNK { flush(mut sending)? }
+}
+
+fn flush(mut sending: Sending) needs { files.streams.Streams } fails { Stopped } {
+    if sending.out.is_empty() { return }
+    let bytes = std.mem.replace(mut sending.out, std.bytes.Bytes.new())
+    if !files.streams.Streams.give(sending.id, std.bytes.Bytes.into_vec(move bytes)) { fail .Unwanted }
+}

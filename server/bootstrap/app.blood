@@ -5,6 +5,8 @@ const WORKERS: u64 = 8
 const WAITING: u64 = 64
 /// How many transfers run at once. More would only make the disk slower.
 const TRANSFERS: u64 = 2
+/// How many downloads are read at once.
+const STREAMS: u64 = 32
 
 /// The routes and the handlers that answer them. `main` adds the services they use.
 pub bundle App = { files.routes.Gate, files.routes.Web.Http.App, WebHandlers, ApiHandlers }
@@ -25,7 +27,8 @@ pub layer WebHandlers: files.routes.Web
 }
 
 /// Sends each API route to its handler.
-pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status, files.services.Transfers, files.services.Trash } {
+pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status, files.services.Transfers, files.services.Trash,
+    files.services.Contents, files.services.Uploads, files.downloads.Tickets, files.streams.Streams } {
     fn status(req: http.Request) -> http.Response { files.handlers.api.status.show(req) }
     fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
         files.handlers.api.folders.show(req, path, sort, order, offset, limit)
@@ -45,6 +48,13 @@ pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.s
     fn cancel_transfer(req: http.Request, id: i64) -> http.Response { files.handlers.api.transfers.cancel(req, id) }
     fn retry_transfer(req: http.Request, id: i64, input: files.handlers.api.transfers.Again) -> http.Response { files.handlers.api.transfers.retry(req, id, input) }
     fn clear_transfers(req: http.Request) -> http.Response { files.handlers.api.transfers.clear(req) }
+    fn file(req: http.Request, path: str) -> http.Response { files.handlers.api.contents.show(req, path) }
+    fn prepare_download(req: http.Request, input: files.handlers.api.contents.Wanted) -> http.Response { files.handlers.api.contents.prepare(req, input) }
+    fn download(req: http.Request, id: str) -> http.Response { files.handlers.api.contents.download(req, id) }
+    fn create_upload(req: http.Request, input: files.handlers.api.uploads.NewUpload) -> http.Response { files.handlers.api.uploads.create(req, input) }
+    fn write_upload(req: http.Request, id: str, offset: u64, bytes: [u8]) -> http.Response { files.handlers.api.uploads.write(req, id, offset, bytes) }
+    fn finish_upload(req: http.Request, id: str, input: files.handlers.api.uploads.Last) -> http.Response { files.handlers.api.uploads.finish(req, id, input) }
+    fn cancel_upload(req: http.Request, id: str) -> http.Response { files.handlers.api.uploads.cancel(req, id) }
 }
 
 /// Answers the `.Worker` routes on the pool, with the same app as the others.
@@ -52,10 +62,37 @@ pub layer OnWorkers: http.WorkerHandler
     needs {
         files.services.Accounts, files.services.CookieRules, files.services.Files, files.services.Status,
         files.services.Transfers, files.services.Trash, files.services.WebFiles, files.inertia.Assets, std.sys.Fs,
+        files.services.Contents, files.services.Uploads, files.downloads.Tickets, files.streams.Streams,
     } {
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        provide { App } { .Reply(http.App.handle(mut req)) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let response = provide { App } { http.App.handle(mut req) }
+        let stream = std.num.parse_u64(response.header(files.handlers.api.contents.STREAM) ?? "") ?? return .Reply(response)
+        files.streams.Streams.claim(stream, number_of(meta.conn_id))
+        .Pull { head: head_of(response), flight: http.FlightId.new(stream) }
     }
+}
+
+/// Passes the streams on, without ever waiting for one.
+pub layer Exchange: http.Exchange needs { http.App, files.streams.Streams } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(http.App.handle(mut req)) }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        match files.streams.Streams.take(flight.raw(), mut out) { .More => .More, .Later => .Wait, .Done => .Done, .Broken => .Abort }
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { files.streams.Streams.left(number_of(meta.conn_id)) }
+}
+
+fn number_of(conn: http.ConnId) -> u64 { conn.slot.to_u64() * 4_294_967_296 + conn.gen.to_u64() }
+
+fn head_of(response: http.Response) -> http.ResponseHead {
+    let headers = http.ClientHeaders.new()
+    headers.set("Content-Type", response.content_type) ?? ()
+    for line in response.headers.split("\r\n") {
+        let colon = line.find(": ") ?? continue
+        let name = line[0..colon].clone()
+        if name != files.handlers.api.contents.STREAM { headers.set(name, line[colon + 2..line.len()].clone()) ?? () }
+    }
+    http.ResponseHead { status: response.status, headers }
 }
 
 /// The web client the pages load: Vite's dev server when `FILES_VITE` is set, the built one if not.
@@ -68,7 +105,7 @@ pub fn frontend(settings: files.settings.Settings) -> files.inertia.Frontend
 /// Serves until Ctrl-C or `SIGTERM`.
 pub fn run(settings: files.settings.Settings)
     needs {
-        http.App, http.WorkerHandler, files.database.Database, files.transfers.Queue, sql.Db, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
+        http.App, http.WorkerHandler, files.database.Database, files.transfers.Queue, files.streams.Streams, sql.Db, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
     }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, sql.Error } {
     files.transfers.resume()?
@@ -79,10 +116,13 @@ pub fn run(settings: files.settings.Settings)
     defer pool.release()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: settings.host.bits(), port: settings.port })?
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: settings.host.bits(), port: settings.port,
+        // A part of an upload can take a while, and somebody can stop reading for a moment.
+        config: http.Config { max_body: 4_194_304, idle_ms: 180_000, write_ms: 120_000 },
+    })?
     defer handle.release()
     std.sys.Stdio.eprintln("Files is listening on http://${settings.host}:${settings.port}")
-    provide { http.Exchange.FromApp, http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+    provide { Exchange, http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
         scope {
             // Ends in the opposite order: the workers finish what they do, and then the database can close.
             let database = fork { files.database.serve() }
@@ -92,12 +132,22 @@ pub fn run(settings: files.settings.Settings)
             for _ in 0u64..TRANSFERS { transfers.push_linear(fork { work(settings.root) }) }
             defer join_all(move transfers)
             defer files.transfers.Queue.close()
+            let streams: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0u64..STREAMS { streams.push_linear(fork { files.contents.work(settings.root) }) }
+            streams.push_linear(fork { wake(handle) })
+            defer join_all(move streams)
+            defer files.streams.Streams.close()
             let workers = fork { pool.run() }
             defer std.tasks.Task.join_ok<()>(move workers)
             defer pool.close()
             http.BoundServer.run_on_signals(move server, signals)?
         }
     }
+}
+
+/// The server sleeps until something happens on the network, so it has to hear when a stream goes on.
+fn wake(server: http.ServerHandle) needs { files.streams.Streams } {
+    while files.streams.Streams.wait() { server.wake() }
 }
 
 /// Does the transfers, through the one connection to the database.

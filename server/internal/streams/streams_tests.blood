@@ -1,0 +1,71 @@
+namespace files.streams
+
+fn a_zip() -> Source { .Zip { paths: ["/a"] } }
+
+test "what is given is taken in the same order" {
+    provide { std.sys.Host, Streams.Live } {
+        let id = Streams.start(a_zip()) ?? 0
+        let .Some(job) = Streams.next() else { return std.test.fail_msg("no job") }
+        assert job.id == id
+        let out = std.bytes.Bytes.new()
+        assert Streams.take(id, mut out) == .Later
+        assert Streams.give(id, std.bytes.of_str("ab"))
+        // The one who sleeps hears of it.
+        assert Streams.wait()
+        assert Streams.give(id, std.bytes.of_str("cd"))
+        Streams.end(id, true)
+        assert Streams.take(id, mut out) == .More
+        assert Streams.take(id, mut out) == .More
+        assert Streams.take(id, mut out) == .Done
+        assert out.to_str()? == "abcd"
+        assert Streams.take(id, mut out) == .Broken
+    }
+}
+
+test "nobody reads for somebody who left" {
+    provide { std.sys.Host, Streams.Live } {
+        let id = Streams.start(a_zip()) ?? 0
+        let other = Streams.start(a_zip()) ?? 0
+        Streams.claim(id, 7)
+        Streams.left(8)
+        assert Streams.give(id, std.bytes.of_str("a"))
+        Streams.left(7)
+        assert !Streams.give(id, std.bytes.of_str("b"))
+        assert Streams.give(other, std.bytes.of_str("c"))
+    }
+}
+
+test "there is an end to how many there can be" {
+    provide { std.sys.Host, Streams.Live } {
+        for _ in 0u64..MOST_STREAMS { assert Streams.start(a_zip()).is_some() }
+        assert Streams.start(a_zip()).is_none()
+    }
+}
+
+test "a stream that nobody asks for is forgotten" {
+    let s = State { next: 1, all: [] }
+    let id = add(mut s, 1000)
+    for _ in 0u64..MOST_WAITING { assert try_put(mut s, id, mut std.bytes.of_str("x"), 1000).0 == .In }
+    assert try_put(mut s, id, mut std.bytes.of_str("x"), 2000).0 == .Full
+    assert try_put(mut s, id, mut std.bytes.of_str("x"), 1000 + FORGOTTEN_NS).0 == .Unwanted
+}
+
+test "a large chunk is taken in pieces the server can send" {
+    provide { std.sys.Host, Streams.Live } {
+        let id = Streams.start(a_zip()) ?? 0
+        let chunk = Vec.filled<u8>(150_000, 'a')
+        chunk.push('z')
+        assert Streams.give(id, move chunk)
+        Streams.end(id, true)
+        let all = std.bytes.Bytes.new()
+        for _ in 0u64..3 {
+            let piece = std.bytes.Bytes.new()
+            assert Streams.take(id, mut piece) == .More
+            assert piece.len() <= MOST_AT_ONCE
+            all.push_bytes(piece.view_of())
+        }
+        assert Streams.take(id, mut all) == .Done
+        assert all.len() == 150_001
+        assert all.to_str()?.ends_with("aaz")
+    }
+}

@@ -1,0 +1,163 @@
+/// Looking at files, downloads and uploads, through the routes.
+namespace files.tests
+
+/// `/large.mp4` has 5 MB, `/folder` is one, `/gone` isn't there, and all others have the text "hello world".
+layer TestContents: files.services.Contents {
+    fn look(path: str) -> files.contents.Found fails { files.paths.Error } {
+        if path == "/gone" { fail .NotFound }
+        let name = files.paths.split(path)?.1
+        let size = if path == "/large.mp4" { 5_000_000u64 } else if path == "/folder" { 0 } else { 11 }
+        files.contents.Found { name, kind: if path == "/folder" { "folder" } else { "file" }, size, modified: 9 }
+    }
+    fn part(path: str, start: u64, len: u64) -> Vec<u8> fails { files.paths.Error } {
+        if path == "/large.mp4" { return Vec.filled<u8>(len, 'x') }
+        std.bytes.of_str("hello world"[start..start + len])
+    }
+}
+
+/// Every stream is number 9.
+layer TestStreams: files.streams.Streams {
+    fn start(_source: files.streams.Source) -> Option<u64> { .Some(9) }
+    fn next() -> Option<files.streams.Job> { .None }
+    fn give(_id: u64, move _chunk: Vec<u8>) -> bool { false }
+    fn end(_id: u64, _is_whole: bool) {}
+    fn claim(_id: u64, _reader: u64) {}
+    fn take(_id: u64, mut _out: std.bytes.Bytes) -> files.streams.Taken { .Done }
+    fn left(_reader: u64) {}
+    fn wait() -> bool { false }
+    fn close() {}
+}
+
+/// `film` and `many` are there, for Ada.
+layer TestTickets: files.downloads.Tickets {
+    fn add(username: str, paths: [str]) -> str fails { files.paths.Error } { "$username ${std.text.join(paths.to_vec(), " ")}" }
+    fn find(username: str, id: str) -> Option<Vec<str>> {
+        if username != "ada" { return .None }
+        match id { "film" => .Some(["/large.mp4"]), "many" => .Some(["/a", "/folder"]), _ => .None }
+    }
+}
+
+layer TestUploads: files.services.Uploads {
+    fn create(new: files.uploads.New, username: str) -> str fails { files.paths.Error } {
+        if new.name == "taken" && new.choice is .Fail { fail .Exists }
+        "$username ${new.folder} ${new.name} ${new.size} ${new.modified}"
+    }
+    fn write(id: str, _username: str, offset: u64, bytes: [u8]) -> u64 fails { files.paths.Error } {
+        if id != "u1" { fail .NotFound }
+        offset + bytes.len()
+    }
+    fn finish(id: str, _username: str, choice: Option<files.transfers.Choice>) -> str fails { files.paths.Error } {
+        if id != "u1" { fail .NotFound }
+        if choice is .None { fail .Exists }
+        "/done"
+    }
+    fn cancel(id: str, _username: str) fails { files.paths.Error } { if id != "u1" { fail .NotFound } }
+}
+
+fn bytes_of(res: http.Response) -> str { if res.body is .Bytes(bytes) { std.text.from_utf8_lossy(bytes) } else { "" } }
+
+fn download(body: str) -> http.Response needs { http.App } { http.call(.Post, "/api/downloads", "$SESSION$JSON", body) }
+
+fn upload(path: str, body: str) -> http.Response needs { http.App } { http.call(.Post, "/api/uploads$path", "$SESSION$JSON", body) }
+
+test "a file is shown only when nothing in it can run as the app" {
+    provide { TestApp } {
+        let picture = http.call(.Get, "/api/files?path=%2Fa.svg", SESSION)
+        assert picture.status == 200
+        assert picture.content_type == "image/svg+xml"
+        assert bytes_of(picture) == "hello world"
+        assert (picture.header("Content-Security-Policy") ?? "").starts_with("sandbox; default-src 'none'")
+        assert (picture.header("Content-Disposition") ?? "").starts_with("inline")
+        assert picture.header("X-Content-Type-Options") == .Some("nosniff")
+        for path in ["a.html", "a.js", "a.xml", "a", "a.xhtml"] {
+            let page = http.call(.Get, "/api/files?path=%2F$path", SESSION)
+            assert page.content_type == "application/octet-stream"
+            assert (page.header("Content-Disposition") ?? "").starts_with("attachment")
+        }
+        let pdf = http.call(.Get, "/api/files?path=%2Fa.PDF", SESSION)
+        assert pdf.header("Content-Security-Policy") == .Some("frame-ancestors 'self'")
+        // The app itself still can't be in a page.
+        assert http.call(.Get, "/api/status", SESSION).header("X-Frame-Options") == .Some("DENY")
+    }
+}
+
+test "a file comes in the parts that are asked for" {
+    provide { TestApp } {
+        let some = http.call(.Get, "/api/files?path=%2Fa.png", "${SESSION}Range: bytes=6-8\r\n")
+        assert some.status == 206
+        assert bytes_of(some) == "wor"
+        assert some.header("Content-Range") == .Some("bytes 6-8/11")
+        let film = http.call(.Get, "/api/files?path=%2Flarge.mp4", "${SESSION}Range: bytes=0-\r\n")
+        assert film.status == 206
+        assert film.header("Content-Range") == .Some("bytes 0-2097151/5000000")
+        assert http.call(.Get, "/api/files?path=%2Fa.png", "${SESSION}Range: bytes=11-\r\n").status == 416
+        // The rest of a file that is another one now.
+        assert http.call(.Get, "/api/files?path=%2Fa.png", "${SESSION}Range: bytes=6-8\r\nIf-Range: \"old\"\r\n").status == 200
+        let whole = http.call(.Get, "/api/files?path=%2Flarge.mp4", SESSION)
+        assert whole.header("X-Files-Stream") == .Some("9")
+        assert whole.header("Content-Length") == .Some("5000000")
+    }
+}
+
+test "what can't be looked at says why" {
+    provide { TestApp } {
+        assert http.call(.Get, "/api/files?path=%2Ffolder", SESSION).status == 422
+        assert http.call(.Get, "/api/files?path=%2Fgone", SESSION).status == 404
+        assert http.call(.Get, "/api/files?path=%2Fa", MEMBER).status == 403
+        assert http.call(.Get, "/api/files?path=%2Fa").status == 401
+        assert http.call(.Get, "/api/files", SESSION).status >= 400
+    }
+}
+
+test "a download gets an address first" {
+    provide { TestApp } {
+        assert body_of(download(r#"{"paths":["/large.mp4"]}"#)) == r#"{"id":"ada /large.mp4","name":"large.mp4","size":5000000}"#
+        assert body_of(download(r#"{"paths":["/folder"]}"#)).contains(r#""name":"folder.zip","size":-1"#)
+        assert body_of(download(r#"{"paths":["/a","/b"]}"#)).contains(r#""name":"files.zip","size":-1"#)
+        assert download(r#"{"paths":[]}"#).status == 422
+        assert download(r#"{"paths":["/a","/gone"]}"#).status == 404
+        assert download(r#"{"paths":["/a","/folder/a"]}"#).status == 409
+        assert http.call(.Post, "/api/downloads", "$MEMBER$JSON", r#"{"paths":["/a"]}"#).status == 403
+
+        let film = http.call(.Get, "/api/downloads/film", SESSION)
+        assert film.content_type == "application/octet-stream"
+        assert film.header("X-Files-Stream") == .Some("9")
+        // A browser that goes on gets all the rest.
+        let rest = http.call(.Get, "/api/downloads/film", "${SESSION}Range: bytes=1000-\r\n")
+        assert rest.header("Content-Range") == .Some("bytes 1000-4999999/5000000")
+        let many = http.call(.Get, "/api/downloads/many", SESSION)
+        assert many.content_type == "application/zip"
+        assert many.header("Content-Disposition") == .Some("attachment; filename=\"files.zip\"; filename*=UTF-8''files.zip")
+        assert http.call(.Get, "/api/downloads/none", SESSION).status == 404
+        assert http.call(.Get, "/api/downloads/film", MEMBER).status == 403
+    }
+}
+
+test "a name can have anything in it" {
+    provide { TestApp } {
+        let res = http.call(.Get, "/api/files?path=%2Fa%22%0D%0AX%3A%20%C3%A9.txt", SESSION)
+        assert res.header("Content-Disposition") == .Some("attachment; filename=\"a___X_ _.txt\"; filename*=UTF-8''a%22%0d%0aX%3a%20%c3%a9.txt")
+    }
+}
+
+test "a file is sent in parts" {
+    provide { TestApp } {
+        let made = upload("", r#"{"folder":"/to","name":"a.txt","size":5,"modified":7}"#)
+        assert made.status == 201
+        assert body_of(made) == r#"{"id":"ada /to a.txt 5 7"}"#
+        assert upload("", r#"{"folder":"/to","name":"taken","size":5}"#).status == 409
+        assert upload("", r#"{"folder":"/to","name":"taken","size":5,"choice":"replace"}"#).status == 201
+        assert upload("", r#"{"folder":"/to","name":"a","size":5,"choice":"ask"}"#).status == 422
+        let binary = "${SESSION}Content-Type: application/octet-stream\r\n"
+        assert body_of(http.call(.Post, "/api/uploads/u1/parts?offset=4", binary, "abc")) == r#"{"size":7}"#
+        assert http.call(.Post, "/api/uploads/u2/parts?offset=4", binary, "abc").status == 404
+        assert http.call(.Post, "/api/uploads/u1/parts", binary, "abc").status >= 400
+        assert upload("/u1/finish", "{}").status == 409
+        assert body_of(upload("/u1/finish", r#"{"choice":"keep_both"}"#)) == r#"{"path":"/done"}"#
+        assert upload("/u1/cancel", "").status == 204
+        for path in ["", "/u1/finish", "/u1/cancel"] {
+            assert http.call(.Post, "/api/uploads$path", "$MEMBER$JSON", r#"{"folder":"/","name":"a","size":5}"#).status == 403
+        }
+        assert http.call(.Post, "/api/uploads/u1/parts?offset=0", MEMBER, "abc").status == 403
+    }
+}

@@ -1,0 +1,146 @@
+/// The files themselves, to look at or to download.
+namespace files.handlers.api.contents
+
+/// How much comes at once of what is asked for in parts, which is how browsers play films. They ask for the next part.
+const PART: u64 = 2_097_152
+const MAX_PATHS: u64 = 10_000
+/// Says to `bootstrap` which stream follows. It never leaves the server.
+pub const STREAM: str = "X-Files-Stream"
+
+@derive(std.Json, Eq, Show)
+pub struct Wanted { paths: Vec<str> }
+
+/// `size` is -1 for a zip: nobody knows it before it is done.
+@derive(std.Json)
+struct Prepared { id: str, name: str, size: i64 }
+
+/// The file at `path`, for looking at it.
+pub fn show(req: http.Request, path: str) -> http.Response
+    needs { files.services.Contents, files.services.Accounts, files.streams.Streams } {
+    let _me = files.handlers.permitted(req, .Read, path) catch { e => return e.answer }
+    let found = files.services.Contents.look(path) catch { e => return files.handlers.of_path(e) }
+    if found.kind != "file" { return files.handlers.of_path(.NotFile) }
+    let kind = safe_type(found.name)
+    let response = answer(req, path, found, PART)
+        .with_content_type(kind ?? "application/octet-stream")
+        .with_header("Content-Disposition", disposition(if kind is .Some(_) { "inline" } else { "attachment" }, found.name))
+        .with_header("X-Frame-Options", "SAMEORIGIN")
+    // Browsers don't show a PDF in a sandbox. Its scripts can't get out of the browser's own viewer.
+    let is_pdf = kind == .Some("application/pdf")
+    response.with_header("Content-Security-Policy", if is_pdf { "frame-ancestors 'self'" } else { "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; frame-ancestors 'self'" })
+}
+
+/// Looks at what somebody wants, and makes an address for it.
+pub fn prepare(req: http.Request, input: Wanted) -> http.Response
+    needs { files.services.Contents, files.services.Accounts, files.downloads.Tickets } {
+    if input.paths.is_empty() { return files.handlers.of_path(.Bad) }
+    if input.paths.len() > MAX_PATHS { return files.handlers.problem(422, "too_many", "At most $MAX_PATHS at once") }
+    let me = files.handlers.permitted(req, .Read, input.paths[0]) catch { e => return e.answer }
+    let names: Set<str> = Set.new<str>()
+    let size = -1i64
+    let name = ""
+    for path in input.paths {
+        if !files.permissions.may(me.role, .Read, path) { return files.handlers.not_yours() }
+        let found = files.services.Contents.look(path) catch { e => return files.handlers.of_path(e) }
+        // Two with one name don't fit in a zip.
+        if !names.insert(found.name.clone()) { return files.handlers.of_path(.Exists) }
+        size = if found.kind == "file" { found.size.to_i64() } else { -1 }
+        name = if found.kind == "file" { found.name.clone() } else { "${found.name}.zip" }
+    }
+    if input.paths.len() > 1 {
+        size = -1
+        name = "files.zip"
+    }
+    let id = files.downloads.Tickets.add(me.username, input.paths) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(201, Prepared { id, name, size })
+}
+
+pub fn download(req: http.Request, id: str) -> http.Response
+    needs { files.services.Contents, files.services.Accounts, files.downloads.Tickets, files.streams.Streams } {
+    let me = files.handlers.permitted(req, .Read, "/") catch { e => return e.answer }
+    let .Some(paths) = files.downloads.Tickets.find(me.username, id) else { return files.handlers.of_path(.NotFound) }
+    for path in paths { if !files.permissions.may(me.role, .Read, path) { return files.handlers.not_yours() } }
+    let found = files.services.Contents.look(paths[0]) catch { e => return files.handlers.of_path(e) }
+    if paths.len() == 1 && found.kind == "file" {
+        // All that is left is sent: a browser goes on with a download, but doesn't ask for it in parts.
+        return answer(req, paths[0], found, std.u64.MAX)
+            .with_content_type("application/octet-stream")
+            .with_header("Content-Disposition", disposition("attachment", found.name))
+    }
+    let name = if paths.len() == 1 { "${found.name}.zip" } else { "files.zip" }
+    streamed(req, 200, .Zip { paths })
+        .with_content_type("application/zip")
+        .with_header("Content-Disposition", disposition("attachment", name))
+        .with_header("Cache-Control", "private, no-store")
+}
+
+/// The file, or the part of it that `req` asks for, but not more than `most` of that.
+fn answer(req: http.Request, path: str, found: files.contents.Found, most: u64) -> http.Response
+    needs { files.services.Contents, files.streams.Streams } {
+    let tag = "\"${std.text.show(found.size)}-${std.text.show(found.modified)}\""
+    let start = 0u64
+    let end = found.size
+    let status = 200u16
+    // With another tag it would be the rest of another file.
+    let is_same = match req.header("If-Range") { .Some(other) => other == tag, .None => true }
+    if is_same && req.header("Range") is .Some(range) {
+        match http.parse_byte_range(range, found.size) {
+            .Satisfied(wanted) => {
+                start = wanted.start
+                end = if wanted.end - start > most { start + most } else { wanted.end }
+                status = 206
+            }
+            .Unsatisfiable => return files.handlers.problem(416, "bad_range", "The file has no such part").with_header("Content-Range", "bytes */${found.size}"),
+            _ => {}
+        }
+    }
+    let response = if end - start <= PART {
+        if req.method() == .Head {
+            http.Response { status, content_type: "", headers: "", body: .SizedEmpty(end - start) }
+        } else {
+            let bytes = files.services.Contents.part(path, start, end - start) catch { e => return files.handlers.of_path(e) }
+            if bytes.len() != end - start { return files.handlers.of_path(.Changed) }
+            http.Response.bytes(status, move bytes)
+        }
+    } else {
+        streamed(req, status, .File { path: path.clone(), start, end, size: found.size, modified: found.modified })
+            .with_header("Content-Length", "${end - start}")
+    }
+    if status == 206 { response = response.with_header("Content-Range", "bytes $start-${end - 1}/${found.size}") }
+    response.with_header("Accept-Ranges", "bytes").with_header("ETag", tag).with_header("Cache-Control", "private, no-cache")
+}
+
+fn streamed(req: http.Request, status: u16, source: files.streams.Source) -> http.Response needs { files.streams.Streams } {
+    if req.method() == .Head { return http.Response.empty(status) }
+    let .Some(id) = files.streams.Streams.start(source) else {
+        return files.handlers.problem(503, "busy", "Too many downloads at once. Try again later").with_header("Retry-After", "10")
+    }
+    http.Response.empty(status).with_header(STREAM, "$id")
+}
+
+/// The type of what a browser may show. Pages and scripts from a file would run as if they were part of the app.
+fn safe_type(name: str) -> Option<str> {
+    let kind = std.mime.from_path(std.text.lower(name)) ?? return .None
+    let is_safe = kind.starts_with("image/") || kind.starts_with("video/") || kind.starts_with("audio/") || kind == "application/pdf"
+    if is_safe { .Some(kind) } else { .None }
+}
+
+/// With the name twice: old programs only read the first, which has only plain letters.
+fn disposition(how: str, name: str) -> str {
+    let plain = ""
+    let coded = ""
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        let is_letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+        if is_letter || byte == '.' || byte == '-' || byte == '_' {
+            plain.push_byte(byte)
+            coded.push_byte(byte)
+        } else {
+            // One for each character, and not for each of its bytes.
+            if byte < 128 || byte >= 192 { plain.push_byte(if byte == ' ' { ' ' } else { '_' }) }
+            coded.push("%")
+            coded.push(std.text.to_hex([byte]))
+        }
+    }
+    "$how; filename=\"$plain\"; filename*=UTF-8''$coded"
+}

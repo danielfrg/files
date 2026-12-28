@@ -1,0 +1,182 @@
+/// What is on its way to people. Threads read it from the disk, and the one thread that answers requests only passes
+/// on what is there: it never waits for a disk.
+namespace files.streams
+
+/// About how much is passed on at once.
+pub const CHUNK: u64 = 262_144
+/// How many of those can wait in one stream. A slow connection mustn't fill the memory.
+const MOST_WAITING: u64 = 8
+/// The server closes a connection that gets more than 64 KB in one turn.
+const MOST_AT_ONCE: u64 = 61_440
+const MOST_STREAMS: u64 = 64
+/// A stream nobody asks for this long has nobody left.
+const FORGOTTEN_NS: u64 = 120_000_000_000
+const PAUSE_NS: u64 = 4_000_000
+
+pub enum Source {
+    /// A part of a file, as it was when its `size` and `modified` (in nanoseconds) were looked at.
+    File { path: str, start: u64, end: u64, size: u64, modified: i64 },
+    /// All of these in one zip.
+    Zip { paths: Vec<str> },
+}
+
+pub struct Job { id: u64, source: Source }
+
+/// What `take` found.
+@derive(Copy, Eq, Show)
+pub enum Taken {
+    More,
+    /// Nothing is there yet. The waker says when.
+    Later,
+    Done,
+    /// It can't be finished.
+    Broken,
+}
+
+struct Stream {
+    id: u64,
+    chunks: Vec<Vec<u8>>,
+    /// How much of the first chunk is gone.
+    taken: u64,
+    /// The connection it goes to, or 0.
+    reader: u64,
+    ending: Option<Taken>,
+    /// Somebody asked, and there was nothing.
+    is_awaited: bool,
+    asked_ns: u64,
+}
+
+struct State { next: u64, all: Vec<Stream> }
+
+pub shareable service Streams {
+    /// A new stream, for one of the threads. None when there are too many.
+    fn start(source: Source) -> Option<u64>
+    /// The next one to read. Waits for it. None when it is closed.
+    fn next() -> Option<Job>
+    /// Adds to a stream, and waits while it is full. `false` when nobody wants it any more.
+    fn give(id: u64, move chunk: Vec<u8>) -> bool
+    fn end(id: u64, is_whole: bool)
+    /// It goes to the connection `reader`.
+    fn claim(id: u64, reader: u64)
+    /// Puts what is there in `out`. Never waits.
+    fn take(id: u64, mut out: std.bytes.Bytes) -> Taken
+    /// The connection is gone, and what goes to it too.
+    fn left(reader: u64)
+    /// Waits until something came for a stream that was empty. `false` when it is closed.
+    fn wait() -> bool
+    fn close()
+}
+
+pub layer Streams.Live: Streams needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { next: 1, all: [] })
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new<Job>(0)
+    defer release_jobs(move jobs)
+    let bells: std.sync.Channel<bool> = std.sync.Channel.new<bool>(1)
+    defer release_bells(move bells)
+
+    fn start(source: Source) -> Option<u64> { begin(state, jobs, source) }
+    fn next() -> Option<Job> { try jobs.recv() }
+    fn give(id: u64, move chunk: Vec<u8>) -> bool { put(state, bells, id, move chunk) }
+    fn end(id: u64, is_whole: bool) {
+        std.sync.Shared.with_mutex(state, { mut s => {
+            if s.all.find_index({ one => one.id == id }) is .Some(i) { s.all[i].ending = .Some(if is_whole { .Done } else { .Broken }) }
+        } })
+        let _ = bells.try_send(true)
+    }
+    fn claim(id: u64, reader: u64) {
+        std.sync.Shared.with_mutex(state, { mut s => {
+            if s.all.find_index({ one => one.id == id }) is .Some(i) { s.all[i].reader = reader }
+        } })
+    }
+    fn take(id: u64, mut out: std.bytes.Bytes) -> Taken { get(state, id, mut out) }
+    fn left(reader: u64) {
+        std.sync.Shared.with_mutex(state, { mut s => s.all.retain({ one => one.reader != reader || one.reader == 0 }) })
+    }
+    fn wait() -> bool { (try bells.recv()) is .Ok(_) }
+    fn close() {
+        jobs.close()
+        bells.close()
+        std.sync.Shared.with_mutex(state, { mut s => s.all.clear() })
+    }
+}
+
+@derive(Copy, Eq)
+enum Given { In, Full, Unwanted }
+
+fn put(state: std.sync.Shared<std.sync.Mutex<State>>, bells: std.sync.Channel<bool>, id: u64, move chunk: Vec<u8>) -> bool
+    needs { std.sys.Clock } {
+    let given = Given.Full
+    while given == .Full {
+        let now = std.sys.Clock.now()
+        let (result, rings) = std.sync.Shared.with_mutex(state, { mut s => try_put(mut s, id, mut chunk, now) })
+        if rings { let _ = bells.try_send(true) }
+        if result == .Full { std.sys.Clock.sleep(std.time.nanos(PAUSE_NS)) }
+        given = result
+    }
+    given == .In
+}
+
+/// Also says whether somebody waits for it.
+fn try_put(mut s: State, id: u64, mut chunk: Vec<u8>, now: u64) -> (Given, bool) {
+    let .Some(i) = s.all.find_index({ one => one.id == id }) else { return (.Unwanted, false) }
+    if s.all[i].chunks.len() >= MOST_WAITING {
+        if now < s.all[i].asked_ns + FORGOTTEN_NS { return (.Full, false) }
+        let _ = try s.all.remove(i)
+        return (.Unwanted, false)
+    }
+    s.all[i].chunks.push(std.mem.replace(mut chunk, []))
+    let rings = s.all[i].is_awaited
+    s.all[i].is_awaited = false
+    (.In, rings)
+}
+
+fn begin(state: std.sync.Shared<std.sync.Mutex<State>>, jobs: std.sync.Channel<Job>, source: Source) -> Option<u64>
+    needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let id = std.sync.Shared.with_mutex(state, { mut s => add(mut s, now) })
+    if id == 0 || jobs.send(Job { id, source: source.clone() }) is .Err(_) { return .None }
+    .Some(id)
+}
+
+/// Its id, or 0 when there are too many.
+fn add(mut s: State, now: u64) -> u64 {
+    if s.all.len() >= MOST_STREAMS { return 0 }
+    let id = s.next
+    s.next += 1
+    s.all.push(Stream { id, chunks: [], taken: 0, reader: 0, ending: .None, is_awaited: false, asked_ns: now })
+    id
+}
+
+fn get(state: std.sync.Shared<std.sync.Mutex<State>>, id: u64, mut out: std.bytes.Bytes) -> Taken needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let (taken, chunk) = std.sync.Shared.with_mutex(state, { mut s => try_get(mut s, id, now) })
+    out.push_bytes(chunk)
+    taken
+}
+
+fn try_get(mut s: State, id: u64, now: u64) -> (Taken, Vec<u8>) {
+    let .Some(i) = s.all.find_index({ one => one.id == id }) else { return (.Broken, []) }
+    s.all[i].asked_ns = now
+    if !s.all[i].chunks.is_empty() {
+        let len = s.all[i].chunks[0].len()
+        let start = s.all[i].taken
+        let end = std.num.min(start + MOST_AT_ONCE, len)
+        let piece = s.all[i].chunks[0][start..end].to_vec()
+        s.all[i].taken = end
+        if end == len {
+            let _ = try s.all[i].chunks.remove(0)
+            s.all[i].taken = 0
+        }
+        return (.More, piece)
+    }
+    if s.all[i].ending is .Some(ending) {
+        let _ = try s.all.remove(i)
+        return (ending, [])
+    }
+    s.all[i].is_awaited = true
+    (.Later, [])
+}
+
+fn release_jobs(move jobs: std.sync.Channel<Job>) { std.sync.Channel.release(move jobs) }
+
+fn release_bells(move bells: std.sync.Channel<bool>) { std.sync.Channel.release(move bells) }

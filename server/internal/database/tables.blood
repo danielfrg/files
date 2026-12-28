@@ -1,7 +1,7 @@
 namespace files.database
 
 /// All the tables, in the order they were added. One that was released never changes: add another.
-pub const TABLES: [sql.Migration; 3] = [
+pub const TABLES: [sql.Migration; 4] = [
     // `name_key` is the name in lowercase: two names can't differ only in that.
     sql.Migration { version: 1, name: "accounts", up: """
         CREATE TABLE users (
@@ -77,5 +77,19 @@ pub const TABLES: [sql.Migration; 3] = [
             error TEXT NOT NULL,
             PRIMARY KEY (transfer_id, round, seq)
         ) WITHOUT ROWID;
+    """ },
+    // Files that people send, until the last part came. The file itself is where it goes, with the id in its name.
+    sql.Migration { version: 4, name: "uploads", up: """
+        CREATE TABLE uploads (
+            id TEXT NOT NULL PRIMARY KEY,
+            username TEXT NOT NULL,
+            folder TEXT NOT NULL,
+            name TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            modified INTEGER NOT NULL,
+            choice TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX uploads_created_at ON uploads (created_at);
     """ },
 ]

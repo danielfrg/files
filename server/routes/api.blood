@@ -81,4 +81,40 @@ pub service Api {
     @http.post(path: "/transfers/clear", body_plan: .Worker, max_body: 4096)
     @http.request(req)
     fn clear_transfers(req: http.Request) -> http.Response
+
+    /// The file at `path`, for looking at it. With `Range`, only a part of what was asked for can come.
+    @http.get(path: "/files", body_plan: .Worker)
+    @http.request(req)
+    fn file(req: http.Request, path: str) -> http.Response
+
+    /// Makes an address to download what is at `paths`, at most 10000: a file, or a zip of all of them.
+    @http.post(path: "/downloads", body_plan: .Worker, max_body: 4194304)
+    @http.request(req)
+    fn prepare_download(req: http.Request, input: files.handlers.api.contents.Wanted) -> http.Response
+
+    /// The file or zip itself.
+    @http.get(path: "/downloads/{id}", body_plan: .Worker)
+    @http.request(req)
+    fn download(req: http.Request, id: str) -> http.Response
+
+    /// Starts to send the file `name` for `folder`. Its bytes follow in parts, and then it is finished.
+    @http.post(path: "/uploads", body_plan: .Worker, max_body: 65536)
+    @http.request(req)
+    fn create_upload(req: http.Request, input: files.handlers.api.uploads.NewUpload) -> http.Response
+
+    /// The body is the next part, at most 4 MB, and goes at `offset`.
+    @http.post(path: "/uploads/{id}/parts", body_plan: .Worker, max_body: 4194304)
+    @http.request(req)
+    @http.raw_body(bytes)
+    @http.query_params(offset)
+    fn write_upload(req: http.Request, id: str, offset: u64, bytes: [u8]) -> http.Response
+
+    /// Gives the file its name. Another `choice` than before counts.
+    @http.post(path: "/uploads/{id}/finish", body_plan: .Worker, max_body: 4096)
+    @http.request(req)
+    fn finish_upload(req: http.Request, id: str, input: files.handlers.api.uploads.Last) -> http.Response
+
+    @http.post(path: "/uploads/{id}/cancel", body_plan: .Worker, max_body: 4096)
+    @http.request(req)
+    fn cancel_upload(req: http.Request, id: str) -> http.Response
 }

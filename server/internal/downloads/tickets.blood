@@ -1,0 +1,37 @@
+/// What people asked to download. It is looked at first, so that what goes wrong can be said in the page, and then the
+/// browser gets it with an address of its own.
+namespace files.downloads
+
+/// The oldest one makes room.
+const MOST: u64 = 500
+
+struct Ticket { id: str, username: str, paths: Vec<str> }
+
+pub shareable service Tickets {
+    fn add(username: str, paths: [str]) -> str fails { files.paths.Error }
+    /// The paths, for who asked for them.
+    fn find(username: str, id: str) -> Option<Vec<str>>
+}
+
+/// They are gone when the server stops.
+pub layer Tickets.InMemory: Tickets needs { std.sys.Random } {
+    let tickets: std.sync.Shared<std.sync.Mutex<Vec<Ticket>>> = std.sync.Shared.new_mutex<Vec<Ticket>>([])
+
+    fn add(username: str, paths: [str]) -> str fails { files.paths.Error } {
+        let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Failed })
+        let ticket = Ticket { id: id.clone(), username: username.clone(), paths: paths.to_vec() }
+        std.sync.Shared.with_mutex(tickets, { mut all => {
+            if all.len() >= MOST { let _ = try all.remove(0) }
+            all.push(std.mem.replace(mut ticket, Ticket { id: "", username: "", paths: [] }))
+        } })
+        id
+    }
+    fn find(username: str, id: str) -> Option<Vec<str>> {
+        std.sync.Shared.with_mutex(tickets, { mut all => {
+            match all.find_index({ one => one.id == id && one.username == username }) {
+                .Some(i) => Option<Vec<str>>.Some(all[i].paths.clone()),
+                .None => .None,
+            }
+        } })
+    }
+}

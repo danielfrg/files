@@ -17,6 +17,7 @@ test "a slow disk doesn't keep others waiting" {
     provide {
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Signals.Test,
         std.sys.Random.Live, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, files.transfers.Queue.Live,
+        files.streams.Streams.Live,
     } {
         sql.migrate(files.database.TABLES)?
         let port = free_port()?
@@ -26,6 +27,7 @@ test "a slow disk doesn't keep others waiting" {
         }
         provide {
             files.services.Status.Live, TestCookies, TestAccounts, SlowFiles, TestTrash, TestTransfers, TestWeb, TestAssets,
+            TestContents, TestTickets, TestUploads,
         } {
             provide { files.bootstrap.App, files.bootstrap.OnWorkers } {
                 let (healthy_ms, listed_ms, listing) = scope {

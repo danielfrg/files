@@ -1,0 +1,141 @@
+/// Files that come from people's computers, in parts, one after the other. Until the last one came, it is a file that
+/// isn't listed, in the folder where it goes.
+namespace files.uploads
+
+/// What was left behind this long goes away.
+const FORGOTTEN_MS: i64 = 86_400_000
+
+/// `modified` is in milliseconds since 1970, or 0. `choice` says what happens when the name is taken.
+pub struct New { folder: str, name: str, size: i64, modified: i64, choice: files.transfers.Choice }
+
+@derive(sql.Row)
+struct Upload { id: str, username: str, folder: str, name: str, size: i64, modified: i64, choice: str }
+
+/// Gets ready for a file, and returns the id of the upload. Fails now when the name is taken, and not after hours.
+pub fn create(root: str, new: New, username: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
+    remove_forgotten(root)
+    if new.size < 0 { fail .Bad }
+    let folder = files.paths.clean(new.folder)?
+    files.paths.check_name(new.name)?
+    if files.paths.is_trash(root, folder, new.name)? { fail .BadName }
+    if new.choice is .Fail && files.transfers.look_if_there(root, files.paths.join(folder, new.name))?.is_some() { fail .Exists }
+    let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Failed })
+    // First the row, so that no file is left that nobody knows of.
+    let _ = sql"""
+        INSERT INTO uploads (id, username, folder, name, size, modified, choice, created_at)
+        VALUES ($id, $username, $folder, ${new.name}, ${new.size}, ${new.modified}, ${word(new.choice)}, ${now_ms()})
+    """.exec() catch { _ => fail .Failed }
+    let made = try files.paths.in_folder(root, folder) { place => {
+        let file = std.sys.Fs.open("$place/${part_name(id)}", .CreateNew) catch { e => fail files.paths.from_io(e) }
+        std.sys.Fs.close(move file) catch { e => fail files.paths.from_io(e) }
+    } }
+    if made is .Err(e) {
+        forget(id)
+        fail e
+    }
+    id
+}
+
+/// Writes `bytes` at `offset`, and returns how much there is now. A part can come again, when its answer got lost.
+pub fn write(root: str, id: str, username: str, offset: u64, bytes: [u8]) -> u64
+    needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
+    let upload = find(id, username)?
+    let size = upload.size.to_u64()
+    if offset > size || bytes.len() > size - offset { fail .Bad }
+    files.paths.in_folder(root, upload.folder) { place => {
+        let file = std.sys.Fs.open("$place/${part_name(id)}", .WriteOnlyNoFollow) catch { e => fail files.paths.from_io(e) }
+        let written = try {
+            let there = std.sys.Fs.size(file) catch { e => fail files.paths.from_io(e) }
+            // Nobody would know that something is missing in the middle.
+            if offset > there { fail files.paths.Error.Changed }
+            let _ = std.sys.Fs.write_at(file, offset, bytes) catch { e => fail files.paths.from_io(e) }
+            std.num.max(there, offset + bytes.len())
+        }
+        // Closing can be when a network disk says that it is full.
+        let closed = try std.sys.Fs.close(move file)
+        let total = written?
+        if closed is .Err(e) { fail files.paths.from_io(e) }
+        total
+    } }?
+}
+
+/// Gives the file its name, and returns its path. Another `choice` counts for this time.
+pub fn finish(root: str, id: str, username: str, choice: Option<files.transfers.Choice>) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
+    let upload = find(id, username)?
+    let part = files.paths.join(upload.folder, part_name(id))
+    files.paths.in_folder(root, upload.folder) { place => {
+        let file = std.sys.Fs.open("$place/${part_name(id)}", .WriteOnlyNoFollow) catch { e => fail files.paths.from_io(e) }
+        defer std.sys.Fs.close_quiet(move file)
+        let there = std.sys.Fs.size(file) catch { e => fail files.paths.from_io(e) }
+        if there != upload.size.to_u64() { fail files.paths.Error.Changed }
+        // Not every disk can keep the time.
+        if upload.modified > 0 && upload.modified < std.i64.MAX / 1_000_000 {
+            std.sys.Fs.set_times_fd(file, .Omit, .At { value: std.time.Timestamp { ns: upload.modified * 1_000_000 } }) ?? ()
+        }
+    } }?
+    let target = files.paths.join(upload.folder, upload.name)
+    let what = if choice is .Some(other) { word(other) } else { upload.choice.clone() }
+    let replaces = false
+    if files.transfers.look_if_there(root, target)? is .Some(there) {
+        match what {
+            "keep_both" => target = files.transfers.free_name(root, target, false)?,
+            "replace" => {
+                if there.kind is .Dir { fail .Exists }
+                replaces = true
+            }
+            _ => fail .Exists,
+        }
+    }
+    files.transfers.place(root, username, part, target, replaces)?
+    forget(id)
+    target
+}
+
+/// Removes what came so far.
+pub fn cancel(root: str, id: str, username: str) needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
+    let upload = find(id, username)?
+    remove(root, upload)?
+}
+
+fn find(id: str, username: str) -> Upload needs { sql.Db } fails { files.paths.Error } {
+    let found = sql"""
+        SELECT id, username, folder, name, size, modified, choice FROM uploads WHERE id = $id AND username = $username
+    """.query_opt<Upload>() catch { _ => fail .Failed }
+    let .Some(upload) = found else { fail .NotFound }
+    upload
+}
+
+fn remove(root: str, upload: Upload) needs { std.sys.Fs, sql.Db } fails { files.paths.Error } {
+    let removed = try files.paths.in_folder(root, upload.folder) { place =>
+        std.sys.Fs.remove("$place/${part_name(upload.id)}") catch { e => fail files.paths.from_io(e) }
+    }
+    if removed is .Err(e) && e != .NotFound { fail e }
+    forget(upload.id)
+}
+
+/// Those that nobody went on with for a day. A slow one is still written to.
+fn remove_forgotten(root: str) needs { std.sys.Fs, std.sys.Clock, sql.Db } {
+    let before = now_ms() - FORGOTTEN_MS
+    let old = sql"""
+        SELECT id, username, folder, name, size, modified, choice FROM uploads WHERE created_at < $before LIMIT 20
+    """.query_as<Upload>() ?? []
+    for upload in old {
+        let there = try files.paths.in_folder(root, upload.folder) { place =>
+            std.sys.Fs.stat("$place/${part_name(upload.id)}") catch { e => fail files.paths.from_io(e) }
+        }
+        if there is .Ok(stat) && stat.modified.ns / 1_000_000 >= before { continue }
+        remove(root, upload) ?? ()
+    }
+}
+
+fn forget(id: str) needs { sql.Db } { let _ = sql"DELETE FROM uploads WHERE id = $id".exec() ?? 0 }
+
+fn part_name(id: str) -> str { "${files.paths.PART}u$id" }
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn word(choice: files.transfers.Choice) -> str {
+    match choice { .KeepBoth => "keep_both", .Replace => "replace", _ => "fail" }
+}

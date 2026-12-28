@@ -5,11 +5,11 @@ namespace files.routes
 pub layer Gate: http.App needs { http.App, files.services.Accounts } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
     fn handle(mut req: http.Request) -> http.Response {
+        let response = answer(mut req).with_header("X-Content-Type-Options", "nosniff")
+        // What is in a file has rules of its own.
+        if response.header("Content-Security-Policy").is_some() { return response }
         // No other site can show the app in its page, and get people to click in it.
-        answer(mut req)
-            .with_header("X-Frame-Options", "DENY")
-            .with_header("Content-Security-Policy", "frame-ancestors 'none'")
-            .with_header("X-Content-Type-Options", "nosniff")
+        response.with_header("X-Frame-Options", "DENY").with_header("Content-Security-Policy", "frame-ancestors 'none'")
     }
 }
 

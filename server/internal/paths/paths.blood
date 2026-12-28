@@ -24,6 +24,8 @@ pub enum Error {
     NotAllowed,
     /// There is something there, but not a folder.
     NotFolder,
+    /// There is something there, but not a file.
+    NotFile,
     /// There is already something with this name.
     Exists,
     BadName,

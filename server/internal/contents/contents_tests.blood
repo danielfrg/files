@@ -1,0 +1,106 @@
+namespace files.contents
+
+bundle Fresh = { std.sys.Host, std.tasks.PoolTasks, files.streams.Streams.Live }
+
+/// Runs `f` with a new folder. In it: `film` with "0123456789", `shows/one/a` with "a", the empty folder `shows/none`,
+/// `shows/again`, a link to `shows`, and `out`, a link to a folder next to it with `keep` in it.
+fn with_root(f: |str| -> () from { f } fails E) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("contents")?
+    defer dir.close_quiet()
+    let root = "${dir.path()}/root"
+    std.sys.Fs.make_dir_all("$root/shows/one")?
+    std.sys.Fs.create_dir("$root/shows/none")?
+    std.sys.Fs.create_dir("${dir.path()}/other")?
+    std.sys.write_text("${dir.path()}/other/keep", "keep")?
+    std.sys.write_text("$root/film", "0123456789")?
+    std.sys.write_text("$root/shows/one/a", "a")?
+    std.sys.Fs.symlink("../shows", "$root/shows/again")?
+    std.sys.Fs.symlink("../other", "$root/out")?
+    f(root)?
+}
+
+/// All of a stream, and how it ended.
+fn sent(root: str, source: files.streams.Source) -> (Vec<u8>, files.streams.Taken)
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, files.streams.Streams } {
+    let id = files.streams.Streams.start(source) ?? return ([], .Broken)
+    let out = std.bytes.Bytes.new()
+    let ended = files.streams.Taken.Later
+    scope {
+        let worker = fork { work(root) }
+        while true {
+            let taken = files.streams.Streams.take(id, mut out)
+            if taken == .Done || taken == .Broken {
+                ended = taken
+                break
+            }
+            if taken == .Later { std.sys.Clock.sleep(std.time.nanos(1_000_000)) }
+        }
+        files.streams.Streams.close()
+        std.tasks.Task.join_ok<()>(move worker)
+    }
+    (std.bytes.Bytes.into_vec(move out), ended)
+}
+
+test "a part of a file" {
+    provide { Fresh } {
+        with_root { root =>
+            assert part(root, "/film", 2, 3)? == std.bytes.of_str("234")
+            assert part(root, "/film", 8, 30)? == std.bytes.of_str("89")
+            assert part(root, "/film", 30, 3)?.is_empty()
+            assert (try part(root, "/shows", 0, 1)) is .Err(.NotFile)
+            assert (try part(root, "/out/keep", 0, 1)) is .Err(.Outside)
+            assert (try part(root, "/none", 0, 1)) is .Err(.NotFound)
+            assert look(root, "/film")?.size == 10
+            assert look(root, "/shows")?.kind == "folder"
+            assert (try look(root, "/out")) is .Err(.Outside)
+        }?
+    }
+}
+
+test "a file is streamed from a place to another" {
+    provide { Fresh } {
+        with_root { root =>
+            let found = look(root, "/film")?
+            let (bytes, ended) = sent(root, .File { path: "/film", start: 2, end: 9, size: 10, modified: found.modified })
+            assert ended == .Done
+            assert bytes == std.bytes.of_str("2345678")
+        }?
+    }
+}
+
+test "a file that changed isn't glued to what it was" {
+    provide { Fresh } {
+        with_root { root =>
+            let (_bytes, ended) = sent(root, .File { path: "/film", start: 2, end: 9, size: 10, modified: 5 })
+            assert ended == .Broken
+        }?
+    }
+}
+
+test "a zip has the folders, and says what it hasn't" {
+    provide { Fresh } {
+        with_root { root =>
+            let (bytes, ended) = sent(root, .Zip { paths: ["/shows", "/film", "/gone"] })
+            assert ended == .Done
+            let text = std.text.from_utf8_lossy(bytes)
+            assert text.starts_with("PK")
+            for name in ["shows/", "shows/none/", "shows/one/", "shows/one/a", "film", "Not in this zip.txt"] { assert text.contains(name) }
+            assert text.contains("0123456789")
+            assert text.contains("/shows/again\n/gone")
+            assert !text.contains("keep")
+        }?
+    }
+}
+
+test "sizes that don't fit have fields of their own" {
+    let zip = Zip.new()
+    let out = std.bytes.Bytes.new()
+    let film = begin(mut zip, "film", 5_000_000_000, 1_600_000_000, false, mut out)
+    finish_file(mut zip, film, 7, mut out)
+    let next = begin(mut zip, "next", 1, 1_600_000_000, false, mut out)
+    assert next.at > 5_000_000_000
+    finish_file(mut zip, next, 7, mut out)
+    finish_zip(zip, mut out)
+    // The end that knows of large ones.
+    assert std.text.from_utf8_lossy(out.view_of()).contains("PK\u{6}\u{6}")
+}

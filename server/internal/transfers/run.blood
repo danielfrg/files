@@ -207,7 +207,7 @@ fn step(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
         "tree" => {
             if run.is_resumed && is_moved(run.root, item)? { return .Done }
             let _found = look(run.root, item.source)?
-            place(run, item.source, item.target, false)?
+            place(run.root, run.job.username, item.source, item.target, false)?
         }
         "erase" => files.trash.erase(run.root, item.source)?
         _ => return bring(mut run, item, mut halted)?
@@ -282,7 +282,7 @@ fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
     }
 
     if run.is_move() && is_on_disk_of(run.root, item.source, found, target) {
-        let moved = try place(run, item.source, target, replaces)
+        let moved = try place(run.root, run.job.username, item.source, target, replaces)
         if moved is .Ok(_) { return .Done }
         // The same disk can be there twice.
         if moved is .Err(e) && e != .OtherDisk { fail e }
@@ -290,7 +290,7 @@ fn bring(mut run: Run, item: Item, mut halted: Option<Halt>) -> Step
     let part = files.paths.join(folder, "${files.paths.PART}${run.job.id}")
     let copied = try {
         if found.kind is .File { copy_file(mut run, item.source, part, found, mut halted)? } else { copy_link(run.root, item.source, part)? }
-        place(run, part, target, replaces)?
+        place(run.root, run.job.username, part, target, replaces)?
     }
     if copied is .Err(e) {
         remove_part_in(run.root, run.job.id, folder)
@@ -328,22 +328,22 @@ fn remove_source(root: str, path: str, copied: std.sys.Stat, target: str) needs 
 
 /// Moves `source` to `target`, on the same disk. What is there goes to the trash if it `replaces`, and comes back when
 /// the rest goes wrong.
-fn place(run: Run, source: str, target: str, replaces: bool)
+pub fn place(root: str, username: str, source: str, target: str, replaces: bool)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sql.Db } fails { files.paths.Error } {
     let (from_folder, from_name) = files.paths.split(source)?
     let (to_folder, to_name) = files.paths.split(target)?
     let old = ""
     if replaces {
-        let moved = files.trash.put(run.root, [target.clone()], run.job.username)
+        let moved = files.trash.put(root, [target.clone()], username)
         if moved[0].error is .Some(e) { fail e }
         old = moved[0].id.clone()
     }
     // The part is written in a folder that `in_folder` checks, and isn't open for people.
-    let result = try files.paths.in_folder(run.root, from_folder) { from =>
-        files.paths.in_folder(run.root, to_folder) { to => files.changes.move_entry("$from/$from_name", "$to/$to_name")? }?
+    let result = try files.paths.in_folder(root, from_folder) { from =>
+        files.paths.in_folder(root, to_folder) { to => files.changes.move_entry("$from/$from_name", "$to/$to_name")? }?
     }
     if result is .Err(e) {
-        if !old.is_empty() { let _ = files.trash.restore(run.root, [old]) }
+        if !old.is_empty() { let _ = files.trash.restore(root, [old]) }
         fail e
     }
 }
@@ -381,6 +381,8 @@ fn copy_file(mut run: Run, source: str, part: str, found: std.sys.Stat, mut halt
             std.sys.Fs.remove("$to/$to_name") ?? ()
             let mode = if found.mode == 0 { 0o644u32 } else { found.mode.to_u32() & 0o777 }
             let output = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$to/$to_name"), .CreateNew, mode) catch { e => fail files.paths.from_io(e) }
+            // What was asked for when it was made loses some: others in the group could change the original.
+            std.sys.set_file_mode(output, mode) ?? ()
             let written = try write_copy(mut run, input, output, found, mut halted)
             // Closing can be when a network disk says that it is full.
             let closed = try std.sys.Fs.close(move output)

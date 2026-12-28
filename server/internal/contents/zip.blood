@@ -1,0 +1,158 @@
+/// Writes a zip while it is sent. Nothing is compressed: films and photos don't get smaller, and it is faster.
+///
+/// The checksum of a file is only known after it was read, so it comes after the file. Sizes over 4 GB have fields of
+/// their own (zip64).
+namespace files.contents
+
+const MAX_32: u64 = 4_294_967_295
+const MAX_16: u64 = 65_535
+/// The checksum follows, and names are UTF-8.
+const FILE_FLAGS: u16 = 0x0808
+const FOLDER_FLAGS: u16 = 0x0800
+
+/// What was written so far.
+pub struct Zip {
+    /// The list of what is in it, which comes at the end.
+    index: std.bytes.Bytes,
+    count: u64,
+    /// Where the next byte comes.
+    at: u64,
+}
+
+/// A file or folder that was begun.
+struct Begun { name: str, size: u64, modified: i64, at: u64, is_folder: bool }
+
+pub fn Zip.new() -> Zip { Zip { index: std.bytes.Bytes.new(), count: 0, at: 0 } }
+
+/// What comes before the bytes of a file. `modified` is in seconds since 1970.
+fn begin(mut zip: Zip, name: str, size: u64, modified: i64, is_folder: bool, mut out: std.bytes.Bytes) -> Begun {
+    let before = out.len()
+    let begun = Begun { name: if is_folder { "$name/" } else { name.clone() }, size, modified, at: zip.at, is_folder }
+    let is_large = size >= MAX_32
+    let (time, date) = dos_time(modified)
+    out.push_u32_le(0x04034b50)
+    out.push_u16_le(if is_large { 45 } else { 20 })
+    out.push_u16_le(if is_folder { FOLDER_FLAGS } else { FILE_FLAGS })
+    out.push_u16_le(0)
+    out.push_u16_le(time)
+    out.push_u16_le(date)
+    out.push_u32_le(0)
+    let short = if is_large { MAX_32 } else { size }
+    out.push_u32_le(short.to_u32())
+    out.push_u32_le(short.to_u32())
+    out.push_u16_le(begun.name.len().to_u16())
+    out.push_u16_le(if is_large { 29 } else { 9 })
+    out.push_str(begun.name)
+    if is_large {
+        out.push_u16_le(1)
+        out.push_u16_le(16)
+        out.push_u64_le(size)
+        out.push_u64_le(size)
+    }
+    push_time(modified, mut out)
+    zip.at += out.len() - before
+    begun
+}
+
+/// What comes after them, and its place in the list.
+fn finish_file(mut zip: Zip, begun: Begun, crc: u32, mut out: std.bytes.Bytes) {
+    if !begun.is_folder {
+        zip.at += begun.size
+        let before = out.len()
+        out.push_u32_le(0x08074b50)
+        out.push_u32_le(crc)
+        if begun.size >= MAX_32 {
+            out.push_u64_le(begun.size)
+            out.push_u64_le(begun.size)
+        } else {
+            out.push_u32_le(begun.size.to_u32())
+            out.push_u32_le(begun.size.to_u32())
+        }
+        zip.at += out.len() - before
+    }
+    let is_large = begun.size >= MAX_32
+    let is_far = begun.at >= MAX_32
+    let more = (if is_large { 16u16 } else { 0 }) + (if is_far { 8u16 } else { 0 })
+    let (time, date) = dos_time(begun.modified)
+    let short = if is_large { MAX_32 } else { begun.size }
+    // Made on Unix, for its permissions.
+    zip.index.push_u32_le(0x02014b50)
+    zip.index.push_u16_le(0x032d)
+    zip.index.push_u16_le(if more > 0 { 45 } else { 20 })
+    zip.index.push_u16_le(if begun.is_folder { FOLDER_FLAGS } else { FILE_FLAGS })
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(time)
+    zip.index.push_u16_le(date)
+    zip.index.push_u32_le(crc)
+    zip.index.push_u32_le(short.to_u32())
+    zip.index.push_u32_le(short.to_u32())
+    zip.index.push_u16_le(begun.name.len().to_u16())
+    zip.index.push_u16_le((if more > 0 { more + 4 } else { 0u16 }) + 9)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u32_le(if begun.is_folder { 0x41ed0010 } else { 0x81a40000 })
+    zip.index.push_u32_le((if is_far { MAX_32 } else { begun.at }).to_u32())
+    zip.index.push_str(begun.name)
+    if more > 0 {
+        zip.index.push_u16_le(1)
+        zip.index.push_u16_le(more)
+        if is_large {
+            zip.index.push_u64_le(begun.size)
+            zip.index.push_u64_le(begun.size)
+        }
+        if is_far { zip.index.push_u64_le(begun.at) }
+    }
+    push_time(begun.modified, mut zip.index)
+    zip.count += 1
+}
+
+/// What comes after the last file.
+fn finish_zip(zip: Zip, mut out: std.bytes.Bytes) {
+    out.push_bytes(zip.index.view_of())
+    let size = zip.index.len()
+    if zip.count >= MAX_16 || size >= MAX_32 || zip.at >= MAX_32 {
+        out.push_u32_le(0x06064b50)
+        out.push_u64_le(44)
+        out.push_u16_le(0x032d)
+        out.push_u16_le(45)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        out.push_u64_le(zip.count)
+        out.push_u64_le(zip.count)
+        out.push_u64_le(size)
+        out.push_u64_le(zip.at)
+        out.push_u32_le(0x07064b50)
+        out.push_u32_le(0)
+        out.push_u64_le(zip.at + size)
+        out.push_u32_le(1)
+    }
+    let count = std.num.min(zip.count, MAX_16).to_u16()
+    out.push_u32_le(0x06054b50)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(count)
+    out.push_u16_le(count)
+    out.push_u32_le(std.num.min(size, MAX_32).to_u32())
+    out.push_u32_le(std.num.min(zip.at, MAX_32).to_u32())
+    out.push_u16_le(0)
+}
+
+/// The time in UTC. The other one has no zone.
+fn push_time(modified: i64, mut out: std.bytes.Bytes) {
+    out.push_u16_le(0x5455)
+    out.push_u16_le(5)
+    out.push_byte(1)
+    out.push_u32_le(std.num.clamp(modified, 0, 2_147_483_647).to_u32())
+}
+
+/// The time and the date as zips have them: from 1980 on, in steps of two seconds.
+fn dos_time(modified: i64) -> (u16, u16) {
+    // From 1980 to 2107.
+    let seconds = std.num.clamp(modified, 315_532_800, 4_354_819_198)
+    let date = std.time.civil_from_days(seconds / 86_400)
+    let of_day = seconds % 86_400
+    let time = (of_day / 3600) * 2048 + (of_day / 60 % 60) * 32 + of_day % 60 / 2
+    let day = (date.year.to_i64() - 1980) * 512 + date.month.to_i64() * 32 + date.day.to_i64()
+    (time.to_u16(), day.to_u16())
+}

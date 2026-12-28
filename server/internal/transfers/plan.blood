@@ -273,7 +273,7 @@ fn look(root: str, path: str) -> std.sys.Stat needs { std.sys.Fs } fails { files
     files.paths.in_folder(root, folder) { place => std.sys.Fs.stat("$place/$name") catch { e => fail files.paths.from_io(e) } }?
 }
 
-fn look_if_there(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { files.paths.Error } {
+pub fn look_if_there(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { files.paths.Error } {
     match try look(root, path) {
         .Ok(stat) => .Some(stat),
         .Err(e) => if e == .NotFound { .None } else { fail e },
@@ -281,7 +281,7 @@ fn look_if_there(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.F
 }
 
 /// `path`, or `film (2).mkv` when that is taken, and so on.
-fn free_name(root: str, path: str, is_folder: bool) -> str needs { std.sys.Fs } fails { files.paths.Error } {
+pub fn free_name(root: str, path: str, is_folder: bool) -> str needs { std.sys.Fs } fails { files.paths.Error } {
     let (folder, name) = files.paths.split(path)?
     let dot = if is_folder { 0 } else { name.rfind(".") ?? 0 }
     let cut = if dot == 0 { name.len() } else { dot }

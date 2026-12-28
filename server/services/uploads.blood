@@ -1,0 +1,25 @@
+namespace files.services
+
+/// Files that come from people's computers, in parts.
+pub shareable service Uploads {
+    fn create(new: files.uploads.New, username: str) -> str fails { files.paths.Error }
+    fn write(id: str, username: str, offset: u64, bytes: [u8]) -> u64 fails { files.paths.Error }
+    fn finish(id: str, username: str, choice: Option<files.transfers.Choice>) -> str fails { files.paths.Error }
+    fn cancel(id: str, username: str) fails { files.paths.Error }
+}
+
+/// They go into the folder `root`.
+pub layer Uploads.In(root: str): Uploads needs { files.database.Database, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn create(new: files.uploads.New, username: str) -> str fails { files.paths.Error } {
+        provide { files.database.Shared } { files.uploads.create(root, new, username)? }
+    }
+    fn write(id: str, username: str, offset: u64, bytes: [u8]) -> u64 fails { files.paths.Error } {
+        provide { files.database.Shared } { files.uploads.write(root, id, username, offset, bytes)? }
+    }
+    fn finish(id: str, username: str, choice: Option<files.transfers.Choice>) -> str fails { files.paths.Error } {
+        provide { files.database.Shared } { files.uploads.finish(root, id, username, choice)? }
+    }
+    fn cancel(id: str, username: str) fails { files.paths.Error } {
+        provide { files.database.Shared } { files.uploads.cancel(root, id, username)? }
+    }
+}

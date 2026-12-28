@@ -1,0 +1,57 @@
+/// Files that come from people's computers.
+namespace files.handlers.api.uploads
+
+/// `modified` is in milliseconds since 1970. `choice` is what to do when the name is taken: keep_both, replace, or fail.
+@derive(std.Json, Eq, Show)
+pub struct NewUpload { folder: str, name: str, size: i64, modified: Option<i64>, choice: Option<str> }
+
+@derive(std.Json, Eq, Show)
+pub struct Last { choice: Option<str> }
+
+@derive(std.Json)
+struct Created { id: str }
+
+/// How many bytes there are now.
+@derive(std.Json)
+struct Written { size: u64 }
+
+/// Where it is.
+@derive(std.Json)
+struct Finished { path: str }
+
+pub fn create(req: http.Request, input: NewUpload) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
+    let me = files.handlers.permitted(req, .Write, input.folder) catch { e => return e.answer }
+    let choice = choice_of(input.choice ?? "fail") catch { e => return e.answer }
+    let new = files.uploads.New { folder: input.folder.clone(), name: input.name.clone(), size: input.size, modified: input.modified ?? 0, choice }
+    let id = files.services.Uploads.create(new, me.username) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(201, Created { id })
+}
+
+pub fn write(req: http.Request, id: str, offset: u64, bytes: [u8]) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
+    let me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    let size = files.services.Uploads.write(id, me.username, offset, bytes) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(200, Written { size })
+}
+
+pub fn finish(req: http.Request, id: str, input: Last) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
+    let me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    let choice: Option<files.transfers.Choice> = .None
+    if input.choice is .Some(word) { choice = .Some(choice_of(word) catch { e => return e.answer }) }
+    let path = files.services.Uploads.finish(id, me.username, choice) catch { e => return files.handlers.of_path(e) }
+    http.Response.json(200, Finished { path })
+}
+
+pub fn cancel(req: http.Request, id: str) -> http.Response needs { files.services.Uploads, files.services.Accounts } {
+    let me = files.handlers.permitted(req, .Write, "/") catch { e => return e.answer }
+    files.services.Uploads.cancel(id, me.username) catch { e => return files.handlers.of_path(e) }
+    http.Response.no_content()
+}
+
+fn choice_of(word: str) -> files.transfers.Choice fails { files.handlers.Refused } {
+    match word {
+        "keep_both" => .KeepBoth,
+        "replace" => .Replace,
+        "fail" => .Fail,
+        _ => fail files.handlers.Refused { answer: files.handlers.problem(422, "bad_choice", "The choice is keep_both, replace or fail") },
+    }
+}
