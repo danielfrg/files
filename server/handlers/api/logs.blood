@@ -1,0 +1,7 @@
+namespace files.handlers.api.logs
+
+/// Recent server log lines, oldest first. Admin-only.
+pub fn show(req: http.Request) -> http.Response needs { files.services.Accounts, vial.web.Logs } {
+    let _admin = files.handlers.admin(req) catch { e => return e.answer }
+    http.Response.json(200, vial.web.Logs.list()).with_header("Cache-Control", "no-store")
+}

@@ -14,7 +14,7 @@ pub fn main()
         provide { sql.sqlite.Open(settings.database, .{}) } {
             vial.sqlite.enable_network_safe_mode()?
             files.accounts.start(settings.admin_username, settings.admin_password)?
-            provide { vial.sqlite.Database.Queue, files.transfers.Queue.Live, files.streams.Streams.Live, files.downloads.Tickets.InMemory, vial.auth.Attempts.InMemory } {
+            provide { vial.sqlite.Database.Queue, files.transfers.Queue.Live, files.streams.Streams.Live, files.downloads.Tickets.InMemory, vial.auth.Attempts.InMemory, vial.web.Logs.InMemory } {
                 provide {
                     files.services.Accounts.Live, files.services.CookieRules.Of(settings.secure_cookie),
                     files.services.Files.In(settings.root), files.services.Trash.In(settings.root), files.services.Transfers.In(settings.root),

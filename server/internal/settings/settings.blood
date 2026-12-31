@@ -28,7 +28,7 @@ pub fn load() -> Settings needs { std.sys.Env } fails { vial.web.InvalidSetting 
         host: vial.web.env_host("FILES_HOST")?,
         port: vial.web.env_port("FILES_PORT", DEFAULT_PORT)?,
         web: std.sys.Env.var("FILES_WEB") ?? "../web/dist",
-        vite: std.sys.Env.var("FILES_VITE"),
+        vite: vial.web.env_optional("FILES_VITE"),
         root: vial.web.env_required("FILES_ROOT", "must be the folder to browse")?,
         database: std.sys.Env.var("FILES_DATABASE") ?? "../data/files.db",
         admin_username: std.sys.Env.var("FILES_ADMIN_USERNAME"),

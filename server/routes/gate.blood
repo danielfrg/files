@@ -5,14 +5,7 @@ namespace files.routes
 pub layer Gate: http.App needs { http.App, files.services.Accounts } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
     fn handle(mut req: http.Request) -> http.Response {
-        let response = vial.web.apply_default_headers(answer(mut req), [("X-Content-Type-Options", "nosniff")])
-        // What is in a file has rules of its own.
-        if response.header("Content-Security-Policy").is_some() { return response }
-        // No other site can show the app in its page, and get people to click in it.
-        vial.web.apply_default_headers(move response, [
-            ("X-Frame-Options", "DENY"),
-            ("Content-Security-Policy", "frame-ancestors 'none'"),
-        ])
+        vial.web.apply_security_headers(answer(mut req))
     }
 }
 

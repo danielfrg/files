@@ -44,10 +44,10 @@ enum Step { Done, Skipped }
 
 /// Does the transfers that wait, until the server stops.
 pub fn work(root: str)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, sql.Db, Queue, Rights } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, vial.web.Logs, sql.Db, Queue, Rights } {
     while Queue.next() is .Some(id) {
         if run(root, id) is .Err(.Storage) {
-            std.sys.Stdio.eprintln("Transfer $id: the database can't be used. Trying again")
+            vial.web.Logs.error("Transfer $id: the database can't be used. Trying again")
             std.sys.Clock.sleep(std.time.seconds(5))
             Queue.add(id)
         }

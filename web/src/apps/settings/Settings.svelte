@@ -5,6 +5,7 @@
   import Icon from "../../icons/Icon.svelte";
   import type { Shape } from "../../icons/phosphor";
   import Desktop from "./Desktop.svelte";
+  import Logs from "./Logs.svelte";
   import Password from "./Password.svelte";
   import Tokens from "./Tokens.svelte";
   import Users from "./Users.svelte";
@@ -15,7 +16,12 @@
 
   const tabs = $derived<Tab[]>([
     { id: "desktop", name: "Desktop", icon: "desktop" },
-    ...(user.role === "admin" ? [{ id: "users", name: "Users", icon: "users" } as const] : []),
+    ...(user.role === "admin"
+      ? [
+          { id: "users", name: "Users", icon: "users" } as const,
+          { id: "logs", name: "Logs", icon: "text" } as const,
+        ]
+      : []),
     { id: "tokens", name: "Tokens", icon: "key" },
     { id: "password", name: "Password", icon: "lock" },
   ]);
@@ -31,7 +37,10 @@
     {/each}
   </TabsList>
   <TabsPanel value="desktop"><Desktop /></TabsPanel>
-  {#if user.role === "admin"}<TabsPanel value="users"><Users {user} /></TabsPanel>{/if}
+  {#if user.role === "admin"}
+    <TabsPanel value="users"><Users {user} /></TabsPanel>
+    <TabsPanel value="logs"><Logs /></TabsPanel>
+  {/if}
   <TabsPanel value="tokens"><Tokens {user} /></TabsPanel>
   <TabsPanel value="password"><Password /></TabsPanel>
 </Tabs>

@@ -10,18 +10,23 @@ pub struct Login { username: str, password: str }
 @derive(std.Json, Eq, Show)
 pub struct Me { username: str, role: str }
 
-@derive(Copy, std.Json)
-struct NoProps {}
-
 /// The login page.
 pub fn create(req: http.Request) -> http.Response needs { files.services.Accounts, vial.web.Assets } {
     let user = current(req) catch { e => return files.handlers.of_account(e) }
     if user.is_some() { return redirect(req, "/") }
-    vial.web.inertia_render(req, "Login/Index", NoProps {}, files.handlers.page_options()).with_header("Cache-Control", "no-store")
+    vial.web.inertia_render(req, "Login/Index", vial.web.EmptyProps {}, files.handlers.page_options()).with_header("Cache-Control", "no-store")
 }
 
-pub fn store(input: Login) -> http.Response needs { files.services.Accounts, files.services.CookieRules } {
-    let token = files.services.Accounts.log_in(input.username, input.password) catch { e => return files.handlers.of_account(e) }
+pub fn store(input: Login) -> http.Response needs { files.services.Accounts, files.services.CookieRules, vial.web.Logs } {
+    let token = files.services.Accounts.log_in(input.username, input.password) catch { e => {
+        match e {
+            .TooMany { .. } => vial.web.Logs.warn("auth: throttled login for ${input.username}"),
+            .WrongLogin => vial.web.Logs.warn("auth: failed login for ${input.username}"),
+            _ => {}
+        }
+        return files.handlers.of_account(e)
+    } }
+    vial.web.Logs.add("auth: ${input.username} logged in")
     with_cookie(token, files.accounts.SESSION_SECONDS)
 }
 

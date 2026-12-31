@@ -3,16 +3,13 @@
 /// Clients go by the code. The detail is for people, and never says where something is on the server.
 namespace files.handlers
 
-const PAGE_HEAD: str = """
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath fill='%232f62d6' d='M4 12a4 4 0 0 1 4-4h10l6 4h16a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z'/%3E%3Cpath fill='%236c95ee' d='M4 19h40v17a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z'/%3E%3C/svg%3E">
-<script>
-// The color scheme saved by the theme toggle, before anything is drawn.
-try { document.documentElement.dataset.colorScheme = localStorage.getItem("color-scheme") ?? "system" } catch {}
-</script>
-"""
+const FAVICON_HEAD: str = r#"<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath fill='%232f62d6' d='M4 12a4 4 0 0 1 4-4h10l6 4h16a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z'/%3E%3Cpath fill='%236c95ee' d='M4 19h40v17a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z'/%3E%3C/svg%3E">"#
 
 pub fn page_options() -> vial.web.DocumentOptions {
-    vial.web.DocumentOptions { title: "Files", head_html: PAGE_HEAD }
+    vial.web.DocumentOptions {
+        title: "Files",
+        head_html: "$FAVICON_HEAD\n${vial.web.color_scheme_head_script()}",
+    }
 }
 
 pub fn problem(status: u16, code: str, detail: str) -> http.Response {

@@ -16,7 +16,7 @@ fn make_files(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 test "users and tokens get their folders, and nothing else" {
     provide {
         std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, vial.sqlite.Database.Queue, files.transfers.Queue.Live, files.streams.Streams.Live,
-        files.downloads.Tickets.InMemory, vial.auth.Attempts.InMemory,
+        files.downloads.Tickets.InMemory, vial.auth.Attempts.InMemory, vial.web.Logs.InMemory,
     } {
         let dir = std.r#test.TempDir.with_prefix("rights")?
         defer dir.close_quiet()

@@ -2,10 +2,14 @@ namespace files.handlers.api.status
 
 /// What is running, and who asks.
 @derive(std.Json)
-struct Status { name: str, version: str, user: files.handlers.sessions.Me }
+struct Status { name: str, version: str, started: i64, user: files.handlers.sessions.Me }
 
 pub fn show(req: http.Request) -> http.Response needs { files.services.Accounts, files.services.Status } {
     let who = files.handlers.who(req) catch { e => return e.answer }
-    http.Response.json(200, Status { name: files.services.Status.name(), version: files.services.Status.version(), user: files.handlers.sessions.Me.of(who) })
-        .with_header("Cache-Control", "no-store")
+    http.Response.json(200, Status {
+        name: files.services.Status.name(),
+        version: files.services.Status.version(),
+        started: files.services.Status.started(),
+        user: files.handlers.sessions.Me.of(who),
+    }).with_header("Cache-Control", "no-store")
 }

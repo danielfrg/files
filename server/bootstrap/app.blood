@@ -15,7 +15,7 @@ pub bundle App = { files.routes.Gate, files.routes.Web.Http.App, WebHandlers, Ap
 pub layer WebHandlers: files.routes.Web
     needs {
         files.routes.Api, files.services.Accounts, files.services.CookieRules, files.services.Status,
-        vial.web.WebFiles, vial.web.Assets, std.sys.Fs, files.services.Files, files.services.Transfers, files.services.Trash,
+        vial.web.WebFiles, vial.web.Assets, vial.web.Logs, std.sys.Fs, files.services.Files, files.services.Transfers, files.services.Trash,
         files.services.Contents, files.services.Uploads,
     } {
     fn desktop(req: http.Request) -> http.Response { files.handlers.desktop.show(req) }
@@ -30,8 +30,9 @@ pub layer WebHandlers: files.routes.Web
 
 /// Sends each API route to its handler.
 pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.services.Files, files.services.Status, files.services.Transfers, files.services.Trash,
-    files.services.Contents, files.services.Uploads, files.downloads.Tickets, files.streams.Streams } {
+    files.services.Contents, files.services.Uploads, files.downloads.Tickets, files.streams.Streams, vial.web.Logs } {
     fn status(req: http.Request) -> http.Response { files.handlers.api.status.show(req) }
+    fn logs(req: http.Request) -> http.Response { files.handlers.api.logs.show(req) }
     fn folders(req: http.Request, path: Option<str>, sort: Option<str>, order: Option<str>, offset: Option<u64>, limit: Option<u64>) -> http.Response {
         files.handlers.api.folders.show(req, path, sort, order, offset, limit)
     }
@@ -73,7 +74,7 @@ pub layer ApiHandlers: files.routes.Api needs { files.services.Accounts, files.s
 pub layer OnWorkers: http.WorkerHandler
     needs {
         files.services.Accounts, files.services.CookieRules, files.services.Files, files.services.Status,
-        files.services.Transfers, files.services.Trash, vial.web.WebFiles, vial.web.Assets, std.sys.Fs,
+        files.services.Transfers, files.services.Trash, vial.web.WebFiles, vial.web.Assets, vial.web.Logs, std.sys.Fs,
         files.services.Contents, files.services.Uploads, files.downloads.Tickets, files.streams.Streams,
     } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -116,7 +117,7 @@ pub fn frontend(settings: files.settings.Settings) -> vial.web.Frontend
 /// Serves until Ctrl-C or `SIGTERM`.
 pub fn run(settings: files.settings.Settings)
     needs {
-        http.App, http.WorkerHandler, vial.sqlite.Database, files.transfers.Queue, files.streams.Streams, sql.Db, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
+        http.App, http.WorkerHandler, vial.sqlite.Database, files.transfers.Queue, files.streams.Streams, vial.web.Logs, sql.Db, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals,
     }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, sql.Error } {
     files.transfers.resume()?
@@ -132,34 +133,27 @@ pub fn run(settings: files.settings.Settings)
         write_ms: 120_000,
         max_response_bytes: 4_194_304,
     }
-    let pool = http.WorkerPool.new(vial.web.worker_config(opts))?
-    defer pool.release()
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(vial.web.server_config(opts))?
-    defer handle.release()
-    std.sys.Stdio.eprintln("Files is listening on http://${settings.host}:${settings.port}")
-    provide { Exchange, http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
-        scope {
-            // Ends in the opposite order: the workers finish what they do, and then the database can close.
-            let database = fork { vial.sqlite.serve() }
-            defer std.tasks.Task.join_ok<()>(move database)
-            defer vial.sqlite.Database.close()
-            let transfers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
-            for _ in 0u64..TRANSFERS { transfers.push_linear(fork { work(settings.root) }) }
-            defer join_all(move transfers)
-            defer files.transfers.Queue.close()
-            let streams: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
-            for _ in 0u64..STREAMS { streams.push_linear(fork { files.contents.work(settings.root) }) }
-            streams.push_linear(fork { wake(handle) })
-            defer join_all(move streams)
-            defer files.streams.Streams.close()
-            let workers = fork { pool.run() }
-            defer std.tasks.Task.join_ok<()>(move workers)
-            defer pool.close()
-            http.BoundServer.run_on_signals(move server, signals)?
+    vial.web.with_server(opts, { handle, move server =>
+        vial.web.Logs.add("Files is listening on http://${settings.host}:${settings.port}")
+        provide { Exchange } {
+            scope {
+                // Ends in the opposite order: the workers finish what they do, and then the database can close.
+                let database = fork { vial.sqlite.serve() }
+                defer std.tasks.Task.join_ok<()>(move database)
+                defer vial.sqlite.Database.close()
+                let transfers: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                for _ in 0u64..TRANSFERS { transfers.push_linear(fork { work(settings.root) }) }
+                defer join_all(move transfers)
+                defer files.transfers.Queue.close()
+                let streams: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                for _ in 0u64..STREAMS { streams.push_linear(fork { files.contents.work(settings.root) }) }
+                streams.push_linear(fork { wake(handle) })
+                defer join_all(move streams)
+                defer files.streams.Streams.close()
+                server.run_pooled()?
+            }
         }
-    }
+    })?
 }
 
 /// The server sleeps until something happens on the network, so it has to hear when a stream goes on.
@@ -168,7 +162,7 @@ fn wake(server: http.ServerHandle) needs { files.streams.Streams } {
 }
 
 /// Does the transfers, through the one connection to the database.
-pub fn work(root: str) needs { vial.sqlite.Database, files.transfers.Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn work(root: str) needs { vial.sqlite.Database, files.transfers.Queue, vial.web.Logs, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     provide { vial.sqlite.Shared } { provide { files.transfers.Rights.Live } { files.transfers.work(root) } }
 }
 

@@ -163,6 +163,7 @@ layer TestWeb: vial.web.WebFiles { fn dir() -> str { "/web" } }
 bundle TestApp = {
     files.bootstrap.App,
     files.services.Status.Live,
+    vial.web.Logs.InMemory,
     TestCookies,
     TestAccounts,
     TestFiles,
@@ -175,6 +176,8 @@ bundle TestApp = {
     TestWeb,
     TestAssets,
     std.sys.MemFs,
+    std.sys.Clock.Fixed,
+    std.sys.Stdio.Null,
 }
 
 const JSON: str = "Content-Type: application/json\r\n"
@@ -190,6 +193,21 @@ test "the health check answers without a session" {
         let res = http.call(.Get, "/healthz")
         assert res.status == 200
         assert body_of(res) == "ok"
+    }
+}
+
+test "only admins can read logs and MCP requires application/json" {
+    provide { TestApp } {
+        vial.web.Logs.add("server ready")
+        assert http.call(.Get, "/api/logs").status == 401
+        assert http.call(.Get, "/api/logs", MEMBER).status == 403
+        assert http.call(.Get, "/api/logs", TOKEN).status == 403
+        let admin_logs = http.call(.Get, "/api/logs", SESSION)
+        assert admin_logs.status == 200
+        assert body_of(admin_logs).contains("server ready")
+
+        let bad_ct = http.call(.Post, "/mcp", "${TOKEN}Content-Type: text/plain\r\n", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        assert bad_ct.status == 415
     }
 }
 
@@ -225,7 +243,7 @@ test "with a session there is the desktop" {
         assert home.header("Cache-Control") == .Some("no-store")
         let status = http.call(.Get, "/api/status", SESSION)
         assert status.status == 200
-        assert body_of(status) == r#"{"name":"Files","version":"0.1.0","user":{"username":"ada","role":"admin"}}"#
+        assert body_of(status) == r#"{"name":"Files","version":"0.1.0","started":0,"user":{"username":"ada","role":"admin"}}"#
         let login = http.call(.Get, "/login", SESSION)
         assert login.status == 303
         assert login.header("Location") == .Some("/")

@@ -25,23 +25,26 @@ fn listed() -> http.Response needs { files.services.Accounts } {
     http.Response.json(200, Listed { users }).with_header("Cache-Control", "no-store")
 }
 
-pub fn create(req: http.Request, input: NewUser) -> http.Response needs { files.services.Accounts, files.services.Files } {
+pub fn create(req: http.Request, input: NewUser) -> http.Response needs { files.services.Accounts, files.services.Files, vial.web.Logs } {
     let admin = files.handlers.admin(req) catch { e => return e.answer }
     let folders = really(admin, input.folders) catch { e => return files.handlers.of_path(e) }
     let _id = files.services.Accounts.add_user(input.username, input.password, input.role, folders) catch { e => return files.handlers.of_account(e) }
+    vial.web.Logs.add("users: ${admin.username} added ${input.username} (${input.role})")
     listed()
 }
 
-pub fn update(req: http.Request, id: i64, input: Change) -> http.Response needs { files.services.Accounts, files.services.Files } {
+pub fn update(req: http.Request, id: i64, input: Change) -> http.Response needs { files.services.Accounts, files.services.Files, vial.web.Logs } {
     let admin = files.handlers.admin(req) catch { e => return e.answer }
     let folders = really(admin, input.folders) catch { e => return files.handlers.of_path(e) }
     files.services.Accounts.change_user(id, input.role, folders, input.password) catch { e => return files.handlers.of_account(e) }
+    vial.web.Logs.add("users: ${admin.username} updated user #$id")
     listed()
 }
 
-pub fn remove(req: http.Request, id: i64) -> http.Response needs { files.services.Accounts } {
-    let _admin = files.handlers.admin(req) catch { e => return e.answer }
+pub fn remove(req: http.Request, id: i64) -> http.Response needs { files.services.Accounts, vial.web.Logs } {
+    let admin = files.handlers.admin(req) catch { e => return e.answer }
     files.services.Accounts.remove_user(id) catch { e => return files.handlers.of_account(e) }
+    vial.web.Logs.add("users: ${admin.username} removed user #$id")
     listed()
 }
 

@@ -11,6 +11,11 @@ pub service Api {
     @http.request(req)
     fn status(req: http.Request) -> http.Response
 
+    /// Recent server log lines, oldest first, for an admin.
+    @http.get(path: "/logs", body_plan: .Worker)
+    @http.request(req)
+    fn logs(req: http.Request) -> http.Response
+
     /// What is in a folder: `path`, `sort` (name, size, modified or kind), `order` (asc or desc), and `offset`
     /// and `limit` for a part of it, at most 1000.
     @http.get(path: "/folders", body_plan: .Worker)

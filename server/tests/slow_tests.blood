@@ -20,7 +20,7 @@ test "a slow disk doesn't keep others waiting" {
     provide {
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Signals.Test,
         std.sys.Random.Live, std.tasks.PoolTasks, sql.sqlite.Memory, vial.sqlite.Database.Queue, files.transfers.Queue.Live,
-        files.streams.Streams.Live,
+        files.streams.Streams.Live, vial.web.Logs.InMemory,
     } {
         sql.migrate(files.database.TABLES)?
         let port = free_port()?

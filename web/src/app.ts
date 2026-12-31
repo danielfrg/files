@@ -1,5 +1,6 @@
 import "./design-system/theme/tokens.css";
 import "./design-system/theme/components.css";
+import "./design-system/custom/log-viewer/log-viewer.css";
 import "./design-system/custom/theme-toggle/theme-toggle.css";
 import "./app.css";
 import { createInertiaApp, type ResolvedComponent } from "@inertiajs/svelte";

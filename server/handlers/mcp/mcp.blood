@@ -6,9 +6,11 @@ const INSTRUCTIONS: str = "The files of a server. Paths start with / and are rel
 pub fn answer(req: http.Request, bytes: [u8]) -> http.Response
     needs { files.services.Accounts, files.services.Status, files.services.Files, files.services.Contents, files.services.Transfers, files.services.Trash, files.services.Uploads } {
     let who = files.handlers.who(req) catch { e => return e.answer }
-    let headers = vial.mcp.Headers { version: req.header("MCP-Protocol-Version"), method: req.header("Mcp-Method"), name: req.header("Mcp-Name") }
+    if !vial.web.is_json_content_type(req) {
+        return files.handlers.problem(415, "unsupported_media_type", "Content-Type must be application/json")
+    }
     let about = vial.mcp.About { name: "files", version: files.services.Status.version(), instructions: INSTRUCTIONS }
-    let answer = match vial.mcp.read(bytes, headers, about) {
+    let answer = match vial.mcp.read(bytes, vial.web.mcp_headers(req), about) {
         .Known { answer } => answer,
         .ListTools { asked } => vial.mcp.listed(asked, tools_for(who)),
         .CallTool { asked, name, arguments } => match call(who, name, arguments) {
@@ -16,6 +18,5 @@ pub fn answer(req: http.Request, bytes: [u8]) -> http.Response
             .None => vial.mcp.no_tool(asked, name),
         },
     }
-    if answer.body.is_empty() { return http.Response.empty(answer.status) }
-    http.Response.text(answer.status, answer.body.clone()).with_content_type("application/json").with_header("Cache-Control", "no-store")
+    vial.web.mcp_response(answer)
 }
