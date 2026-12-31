@@ -14,10 +14,10 @@ pub struct Me { username: str, role: str }
 struct NoProps {}
 
 /// The login page.
-pub fn create(req: http.Request) -> http.Response needs { files.services.Accounts, files.inertia.Assets } {
+pub fn create(req: http.Request) -> http.Response needs { files.services.Accounts, vial.web.Assets } {
     let user = current(req) catch { e => return files.handlers.of_account(e) }
     if user.is_some() { return redirect(req, "/") }
-    files.inertia.render(req, "Login/Index", NoProps {}).with_header("Cache-Control", "no-store")
+    vial.web.inertia_render(req, "Login/Index", NoProps {}, files.handlers.page_options()).with_header("Cache-Control", "no-store")
 }
 
 pub fn store(input: Login) -> http.Response needs { files.services.Accounts, files.services.CookieRules } {
@@ -42,15 +42,15 @@ pub fn current(req: http.Request) -> Option<files.permissions.Access> needs { fi
 
 /// Sends the browser to another page, also when it is Inertia that asks.
 pub fn redirect(req: http.Request, path: str) -> http.Response {
-    if req.header("X-Inertia") is .Some(_) { return http.Response.empty(409).with_header("X-Inertia-Location", path) }
-    http.Response.empty(303).with_header("Location", path)
+    vial.web.inertia_redirect(req, path)
 }
 
 /// The session's token.
-pub fn token_in(req: http.Request) -> Option<str> { http.Cookie.get(req.header("Cookie") ?? "", COOKIE) }
+pub fn token_in(req: http.Request) -> Option<str> { vial.auth.cookie(req, COOKIE) }
 
 fn with_cookie(token: str, seconds: u64) -> http.Response needs { files.services.CookieRules } {
-    let options = http.CookieOptions { secure: files.services.CookieRules.secure(), max_age: .Some(seconds) }
-    let .Some(cookie) = http.Cookie.format(COOKIE, token, options) else { return files.handlers.problem(500, "failed", "The session can't be saved") }
+    let .Some(cookie) = vial.auth.format_session_cookie(COOKIE, token, seconds, files.services.CookieRules.secure()) else {
+        return files.handlers.problem(500, "failed", "The session can't be saved")
+    }
     http.Response.no_content().with_header("Set-Cookie", cookie)
 }

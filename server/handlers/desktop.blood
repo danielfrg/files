@@ -11,10 +11,10 @@ struct Index {
 
 /// The home page.
 pub fn show(req: http.Request) -> http.Response
-    needs { files.services.Accounts, files.services.Status, files.inertia.Assets } {
+    needs { files.services.Accounts, files.services.Status, vial.web.Assets } {
     let user = files.handlers.sessions.current(req) catch { e => return files.handlers.of_account(e) }
     let .Some(me) = user else { return files.handlers.sessions.redirect(req, "/login") }
     let folders = files.services.Accounts.desktop_of(me) catch { e => return files.handlers.of_account(e) }
     let props = Index { user: files.handlers.sessions.Me.of(me), version: files.services.Status.version(), folders }
-    files.inertia.render(req, "Desktop/Index", props).with_header("Cache-Control", "no-store")
+    vial.web.inertia_render(req, "Desktop/Index", props, files.handlers.page_options()).with_header("Cache-Control", "no-store")
 }

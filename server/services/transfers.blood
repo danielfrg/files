@@ -15,44 +15,44 @@ pub shareable service Transfers {
 
 /// Those in the folder `root`. The workers do them.
 pub layer Transfers.In(root: str): Transfers
-    needs { files.database.Database, files.transfers.Queue, std.sys.Fs, std.sys.Clock } {
+    needs { vial.sqlite.Database, files.transfers.Queue, std.sys.Fs, std.sys.Clock } {
     fn start(who: files.permissions.Access, kind: files.transfers.Kind, paths: [str], target: str, choice: files.transfers.Choice) -> files.transfers.Transfer fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.create(root, kind, paths, target, choice, who)? }
+        provide { vial.sqlite.Shared } { files.transfers.create(root, kind, paths, target, choice, who)? }
     }
     fn empty_trash(who: files.permissions.Access, until: i64) -> files.transfers.Transfer fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.empty_trash(until, who)? }
+        provide { vial.sqlite.Shared } { files.transfers.empty_trash(until, who)? }
     }
     fn list(who: files.permissions.Access) -> Vec<files.transfers.Transfer> fails { files.paths.Error } {
-        provide { files.database.Shared } { files.transfers.list(who)? }
+        provide { vial.sqlite.Shared } { files.transfers.list(who)? }
     }
     fn show(who: files.permissions.Access, id: i64) -> files.transfers.Transfer fails { files.paths.Error } {
-        provide { files.database.Shared } { known(who, id)? }
+        provide { vial.sqlite.Shared } { known(who, id)? }
     }
     fn problems(who: files.permissions.Access, id: i64, limit: i64) -> Vec<files.transfers.Item> fails { files.paths.Error } {
-        provide { files.database.Shared } {
+        provide { vial.sqlite.Shared } {
             let _ = known(who, id)?
             files.transfers.problems(id, limit)?
         }
     }
     fn answer(who: files.permissions.Access, id: i64, item: Option<i64>, choice: files.transfers.Choice) fails { files.paths.Error } {
-        provide { files.database.Shared } {
+        provide { vial.sqlite.Shared } {
             let _ = known(who, id)?
             files.transfers.answer(id, item, choice)?
         }
     }
     fn cancel(who: files.permissions.Access, id: i64) fails { files.paths.Error } {
-        provide { files.database.Shared } {
+        provide { vial.sqlite.Shared } {
             let _ = known(who, id)?
             files.transfers.cancel(id)?
         }
     }
     fn retry(who: files.permissions.Access, id: i64, choice: files.transfers.Choice) fails { files.paths.Error } {
-        provide { files.database.Shared } {
+        provide { vial.sqlite.Shared } {
             let _ = known(who, id)?
             files.transfers.retry(id, choice)?
         }
     }
-    fn clear(who: files.permissions.Access) { provide { files.database.Shared } { files.transfers.clear(who) } }
+    fn clear(who: files.permissions.Access) { provide { vial.sqlite.Shared } { files.transfers.clear(who) } }
 }
 
 fn known(who: files.permissions.Access, id: i64) -> files.transfers.Transfer needs { sql.Db } fails { files.paths.Error } {

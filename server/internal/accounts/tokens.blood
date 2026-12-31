@@ -38,11 +38,11 @@ pub fn add_token(who: files.permissions.Access, new: NewToken) -> str
     if new.expires > now + MAX_MS { fail .Invalid { message: "The end is at most 10 years away" } }
     let count = sql"SELECT count(*) FROM tokens WHERE user_id = ${who.user_id}".scalar<i64>() catch { e => fail storage(e) }
     if count >= MAX_TOKENS { fail .Invalid { message: "At most $MAX_TOKENS tokens" } }
-    let token = "$PREFIX${std.text.to_hex(random_bytes(32)?)}"
+    let token = "$PREFIX${random_hex(32)?}"
     let folders = written(new.folders)?
     let _ = sql"""
         INSERT INTO tokens (token_hash, user_id, name, folders, created_at, expires_at, used_at)
-        VALUES (${hash_token(token)}, ${who.user_id}, $name, $folders, $now, ${new.expires}, 0)
+        VALUES (${vial.auth.hash_token(token)}, ${who.user_id}, $name, $folders, $now, ${new.expires}, 0)
     """.exec() catch { e => fail storage(e) }
     token
 }
@@ -80,7 +80,7 @@ pub fn holder_of(token: str) -> Option<files.permissions.Access> needs { sql.Db,
     let found = sql"""
         SELECT tokens.id, tokens.name, tokens.folders, tokens.expires_at, tokens.used_at, users.id AS user_id, users.username, users.role,
             users.folders AS user_folders
-        FROM tokens JOIN users ON users.id = tokens.user_id WHERE tokens.token_hash = ${hash_token(token)}
+        FROM tokens JOIN users ON users.id = tokens.user_id WHERE tokens.token_hash = ${vial.auth.hash_token(token)}
     """.query_opt<Held>() catch { e => fail storage(e) }
     let .Some(held) = found else { return .None }
     let now = now_ms()

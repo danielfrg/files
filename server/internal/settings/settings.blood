@@ -23,41 +23,16 @@ pub struct Settings {
     secure_cookie: bool,
 }
 
-/// Something is set to a value that can't be used.
-@derive(Eq, Show)
-pub struct Invalid { message: str }
-
-pub fn load() -> Settings needs { std.sys.Env } fails { Invalid } {
+pub fn load() -> Settings needs { std.sys.Env } fails { vial.web.InvalidSetting } {
     Settings {
-        host: load_host()?,
-        port: load_port()?,
+        host: vial.web.env_host("FILES_HOST")?,
+        port: vial.web.env_port("FILES_PORT", DEFAULT_PORT)?,
         web: std.sys.Env.var("FILES_WEB") ?? "../web/dist",
         vite: std.sys.Env.var("FILES_VITE"),
-        root: std.sys.Env.var("FILES_ROOT") ?? fail Invalid { message: "FILES_ROOT must be the folder to browse" },
+        root: vial.web.env_required("FILES_ROOT", "must be the folder to browse")?,
         database: std.sys.Env.var("FILES_DATABASE") ?? "../data/files.db",
         admin_username: std.sys.Env.var("FILES_ADMIN_USERNAME"),
         admin_password: std.sys.Env.var("FILES_ADMIN_PASSWORD"),
-        secure_cookie: load_secure_cookie()?,
-    }
-}
-
-/// Only this computer unless it is set.
-fn load_host() -> std.sys.Ipv4Addr needs { std.sys.Env } fails { Invalid } {
-    let .Some(text) = std.sys.Env.var("FILES_HOST") else { return std.sys.Ipv4Addr.LOCALHOST }
-    std.sys.Ipv4Addr.parse(text) ?? fail Invalid { message: "FILES_HOST is not an address like 0.0.0.0: $text" }
-}
-
-fn load_port() -> u16 needs { std.sys.Env } fails { Invalid } {
-    let .Some(text) = std.sys.Env.var("FILES_PORT") else { return DEFAULT_PORT }
-    let port = std.num.parse_u64(text) ?? 0
-    if port == 0 || port > 65535 { fail Invalid { message: "FILES_PORT is not a port: $text" } }
-    port.to_u16()
-}
-
-fn load_secure_cookie() -> bool needs { std.sys.Env } fails { Invalid } {
-    match std.sys.Env.var("FILES_SECURE_COOKIE") ?? "false" {
-        "true" => true,
-        "false" => false,
-        text => fail Invalid { message: "FILES_SECURE_COOKIE is not true or false: $text" },
+        secure_cookie: vial.web.env_bool("FILES_SECURE_COOKIE", false)?,
     }
 }

@@ -121,12 +121,12 @@ fn call(who: files.permissions.Access, name: str, arguments: std.json.Value) -> 
     if name == "view_image" {
         let shown = try view_image(who, arguments)
         match shown {
-            .Ok(image) => contents.push(files.mcp.content(image)),
+            .Ok(image) => contents.push(vial.mcp.content(image)),
             .Err(e) => return .Some(refused(e.text)),
         }
     } else {
         let texts = run(who, name, arguments) catch { e => return .Some(refused(e.text)) }
-        for text in texts { contents.push(files.mcp.content(.Text { text: text.clone() })) }
+        for text in texts { contents.push(vial.mcp.content(.Text { text: text.clone() })) }
     }
     // Some signs take six times as much in JSON.
     let size = 0u64
@@ -135,7 +135,7 @@ fn call(who: files.permissions.Access, name: str, arguments: std.json.Value) -> 
     .Some(Said { contents, is_error: false })
 }
 
-fn refused(why: str) -> Said { Said { contents: [files.mcp.content(.Text { text: why.clone() })], is_error: true } }
+fn refused(why: str) -> Said { Said { contents: [vial.mcp.content(.Text { text: why.clone() })], is_error: true } }
 
 fn run(who: files.permissions.Access, name: str, given: std.json.Value) -> Vec<str>
     needs { files.services.Files, files.services.Contents, files.services.Transfers, files.services.Trash, files.services.Uploads } fails { Wrong } {
@@ -273,7 +273,7 @@ fn read_text(who: files.permissions.Access, args: ReadArgs) -> Vec<str> needs { 
 }
 
 /// The kind comes from what is in the file: its name can say anything.
-fn view_image(who: files.permissions.Access, given: std.json.Value) -> files.mcp.Content needs { files.services.Contents } fails { Wrong } {
+fn view_image(who: files.permissions.Access, given: std.json.Value) -> vial.mcp.Content needs { files.services.Contents } fails { Wrong } {
     let args: PathArgs = arguments<PathArgs>(given)?
     let found = files.services.Contents.look(who, args.path) catch { e => fail wrong(e) }
     if found.kind != "file" { fail wrong(.NotFile) }

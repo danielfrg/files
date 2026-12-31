@@ -3,8 +3,9 @@ set dotenv-load := true
 default:
     @just --list
 
-# Install the web client's dependencies
+# Install the server and web client dependencies
 install:
+    cd server && blood pkg fetch
     cd web && pnpm install --frozen-lockfile
 
 # Server and web client on your home folder, both updating on changes (just dev 9000 for another port)
@@ -43,3 +44,28 @@ check:
 build:
     cd web && pnpm build
     cd server && blood build -o files
+
+# Point vial dep at a local checkout for dev
+vial-local path="../vial":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    abs=$(cd "{{path}}" && pwd)
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    sed "s|\(Dep { name: \"vial\", source: \.Git { url: \"\)[^\"]*\"|\1file://$abs\"|" server/package.blood > "$tmp"
+    mv "$tmp" server/package.blood
+    cd server && blood pkg lock && blood pkg update vial
+
+# Point vial dep to GitHub main
+vial-remote:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    sed 's|\(Dep { name: "vial", source: \.Git { url: "\)[^"]*"|\1https://github.com/danielfrg/vial.git"|' server/package.blood > "$tmp"
+    mv "$tmp" server/package.blood
+    cd server && blood pkg lock && blood pkg update vial
+
+# Pull the latest vial commit from its configured source
+vial-update:
+    cd server && blood pkg update vial

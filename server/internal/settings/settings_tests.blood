@@ -3,7 +3,7 @@ namespace files.settings
 /// Why the settings are refused, or empty.
 fn refusal(vars: [(str, str)]) -> str {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars) ?? std.sys.EnvMap.empty()) } {
-        let _settings = load() catch { Invalid { message } => return message.clone() }
+        let _settings = load() catch { vial.web.InvalidSetting { message } => return message.clone() }
         ""
     }
 }

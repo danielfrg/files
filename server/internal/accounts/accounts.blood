@@ -42,9 +42,9 @@ struct Login { id: i64, password: str }
 
 /// Starts a session, and returns its token.
 pub fn log_in(username: str, password: str) -> str
-    needs { sql.Db, std.sys.Clock, std.sys.Random, Attempts } fails { Error } {
+    needs { sql.Db, std.sys.Clock, std.sys.Random, vial.auth.Attempts } fails { Error } {
     let key = std.text.lower(username.trim())
-    let seconds = Attempts.start(key)
+    let seconds = vial.auth.Attempts.start(key)
     if seconds > 0 { fail .TooMany { seconds } }
     let found = sql"SELECT id, password FROM users WHERE name_key = $key".query_as<Login>() catch { e => fail storage(e) }
     if found.is_empty() {
@@ -52,13 +52,13 @@ pub fn log_in(username: str, password: str) -> str
         let _ = hash_password(password)?
         fail .WrongLogin
     }
-    if !password_matches(password, found[0].password) {
+    if !vial.auth.password_matches(password, found[0].password) {
         fail .WrongLogin
     }
-    Attempts.succeeded(key)
+    vial.auth.Attempts.succeeded(key)
 
-    let token = std.text.to_hex(random_bytes(32)?)
-    let hashed = hash_token(token)
+    let token = random_hex(32)?
+    let hashed = vial.auth.hash_token(token)
     let user = found[0].id
     let now = now_ms()
     let ended = now - SESSION_MS
@@ -77,7 +77,7 @@ struct Seen { id: i64, username: str, role: str, folders: str, seen_at: i64 }
 
 /// Whose session this is, if it is one.
 pub fn user_of(token: str) -> Option<files.permissions.Access> needs { sql.Db, std.sys.Clock } fails { Error } {
-    let hashed = hash_token(token)
+    let hashed = vial.auth.hash_token(token)
     let found = sql"""
         SELECT users.id, users.username, users.role, users.folders, sessions.seen_at FROM sessions
         JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = $hashed
@@ -93,16 +93,23 @@ pub fn user_of(token: str) -> Option<files.permissions.Access> needs { sql.Db, s
 }
 
 pub fn log_out(token: str) needs { sql.Db } fails { Error } {
-    let hashed = hash_token(token)
+    let hashed = vial.auth.hash_token(token)
     let _ = sql"DELETE FROM sessions WHERE token_hash = $hashed".exec() catch { e => fail storage(e) }
 }
 
-/// Only this is saved, so nobody who reads the database can use the sessions in it.
-fn hash_token(token: str) -> str {
-    let hashed = std.crypto.sha256(std.bytes.of_str(token))
-    let bytes: Vec<u8> = []
-    for byte in hashed { bytes.push(byte) }
-    std.text.to_hex(bytes)
+fn hash_password(password: str) -> str needs { std.sys.Random } fails { Error } {
+    vial.auth.hash_password(password) catch { e => fail auth_error(e) }
+}
+
+fn random_hex(count: u64) -> str needs { std.sys.Random } fails { Error } {
+    vial.auth.random_hex(count) catch { e => fail auth_error(e) }
+}
+
+fn auth_error(error: vial.auth.AuthError) -> Error {
+    match error {
+        .InvalidPassword => .Invalid { message: "this password can't be used" },
+        .NoRandom => .Storage { message: "the system has no random numbers" },
+    }
 }
 
 fn storage(error: sql.Error) -> Error { .Storage { message: "$error" } }

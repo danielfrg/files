@@ -3,11 +3,20 @@
 /// Clients go by the code. The detail is for people, and never says where something is on the server.
 namespace files.handlers
 
-@derive(std.Json)
-struct Problem { code: str, status: u16, detail: str }
+const PAGE_HEAD: str = """
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath fill='%232f62d6' d='M4 12a4 4 0 0 1 4-4h10l6 4h16a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z'/%3E%3Cpath fill='%236c95ee' d='M4 19h40v17a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z'/%3E%3C/svg%3E">
+<script>
+// The color scheme saved by the theme toggle, before anything is drawn.
+try { document.documentElement.dataset.colorScheme = localStorage.getItem("color-scheme") ?? "system" } catch {}
+</script>
+"""
+
+pub fn page_options() -> vial.web.DocumentOptions {
+    vial.web.DocumentOptions { title: "Files", head_script: PAGE_HEAD }
+}
 
 pub fn problem(status: u16, code: str, detail: str) -> http.Response {
-    http.Response.problem_json(status, Problem { code: code.clone(), status, detail: detail.clone() })
+    vial.web.problem_json(status, code, detail)
 }
 
 pub fn logged_out() -> http.Response { problem(401, "logged_out", "Log in first") }
@@ -68,11 +77,7 @@ pub fn admin(req: http.Request) -> files.permissions.Access needs { files.servic
 
 /// The one in `Authorization: Bearer ...`.
 pub fn token_in(req: http.Request) -> Option<str> {
-    let header = req.header("Authorization") ?? return .None
-    let space = header.find(" ") ?? header.len()
-    if std.text.lower(header[0..space]) != "bearer" { return .None }
-    // Also when it is empty: whoever forgot it didn't mean the session.
-    .Some(header[space..header.len()].trim().clone())
+    vial.auth.bearer_token(req)
 }
 
 fn bad_token() -> http.Response {

@@ -5,17 +5,22 @@ namespace files.routes
 pub layer Gate: http.App needs { http.App, files.services.Accounts } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
     fn handle(mut req: http.Request) -> http.Response {
-        let response = answer(mut req).with_header("X-Content-Type-Options", "nosniff")
+        let response = vial.web.apply_default_headers(answer(mut req), [("X-Content-Type-Options", "nosniff")])
         // What is in a file has rules of its own.
         if response.header("Content-Security-Policy").is_some() { return response }
         // No other site can show the app in its page, and get people to click in it.
-        response.with_header("X-Frame-Options", "DENY").with_header("Content-Security-Policy", "frame-ancestors 'none'")
+        vial.web.apply_default_headers(move response, [
+            ("X-Frame-Options", "DENY"),
+            ("Content-Security-Policy", "frame-ancestors 'none'"),
+        ])
     }
 }
 
 fn answer(mut req: http.Request) -> http.Response needs { http.App, files.services.Accounts } {
     let is_reading = req.method() == .Get || req.method() == .Head
-    if !is_reading && !is_own_origin(req) { return files.handlers.problem(403, "other_site", "Pages of other sites can't do this") }
+    if !is_reading && vial.web.check_origin_if_present(req).is_err() {
+        return files.handlers.problem(403, "other_site", "Pages of other sites can't do this")
+    }
     let path = req.path().to_str() ?? ""
     if is_open(path) { return http.App.handle(mut req) }
     if path == "/mcp" && files.handlers.token_in(req).is_none() { return files.handlers.no_token() }
@@ -31,10 +36,3 @@ fn answer(mut req: http.Request) -> http.Response needs { http.App, files.servic
 
 /// What anyone can ask for. Agents look in `/.well-known/` for other ways to log in, and there are none.
 fn is_open(path: str) -> bool { path == "/login" || path == "/healthz" || path.starts_with("/assets/") || path.starts_with("/.well-known/") }
-
-/// Whether the request comes from a page of this app, or from no page at all.
-fn is_own_origin(req: http.Request) -> bool {
-    let .Some(origin) = req.header("Origin") else { return true }
-    let host = req.header("Host") ?? return false
-    origin == "http://$host" || origin == "https://$host"
-}

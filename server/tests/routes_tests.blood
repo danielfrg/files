@@ -1,8 +1,8 @@
 /// Feature tests: requests go through the routes, without a network.
 namespace files.tests
 
-layer TestAssets: files.inertia.Assets {
-    fn current() -> files.inertia.Frontend { files.inertia.Frontend { tags: "", version: "v1" } }
+layer TestAssets: vial.web.Assets {
+    fn current() -> vial.web.Frontend { vial.web.Frontend { tags: "", version: "v1" } }
 }
 
 /// Ada can log in with `right`, and then has the session `ada-token`. It works until she logs out. Max has
@@ -158,7 +158,7 @@ fn test_transfer(kind: str, username: str, target: str, name: str) -> files.tran
 }
 
 layer TestCookies: files.services.CookieRules { fn secure() -> bool { true } }
-layer TestWeb: files.services.WebFiles { fn dir() -> str { "/web" } }
+layer TestWeb: vial.web.WebFiles { fn dir() -> str { "/web" } }
 
 bundle TestApp = {
     files.bootstrap.App,

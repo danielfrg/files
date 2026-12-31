@@ -23,48 +23,48 @@ pub shareable service Accounts {
 }
 
 pub layer Accounts.Live: Accounts
-    needs { files.database.Database, std.sys.Clock, std.sys.Random, files.accounts.Attempts } {
+    needs { vial.sqlite.Database, std.sys.Clock, std.sys.Random, vial.auth.Attempts } {
     fn log_in(username: str, password: str) -> str fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.log_in(username, password)? }
+        provide { vial.sqlite.Shared } { files.accounts.log_in(username, password)? }
     }
     fn user_of(session: str) -> Option<files.permissions.Access> fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.user_of(session)? }
+        provide { vial.sqlite.Shared } { files.accounts.user_of(session)? }
     }
     fn holder_of(token: str) -> Option<files.permissions.Access> fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.holder_of(token)? }
+        provide { vial.sqlite.Shared } { files.accounts.holder_of(token)? }
     }
     fn log_out(session: str) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.log_out(session)? }
+        provide { vial.sqlite.Shared } { files.accounts.log_out(session)? }
     }
     fn change_password(who: files.permissions.Access, session: str, current: str, password: str) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.change_password(who, session, current, password)? }
+        provide { vial.sqlite.Shared } { files.accounts.change_password(who, session, current, password)? }
     }
     fn users() -> Vec<files.accounts.User> fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.users()? }
+        provide { vial.sqlite.Shared } { files.accounts.users()? }
     }
     fn add_user(username: str, password: str, role: str, folders: [files.permissions.Grant]) -> i64 fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.add_user(username, password, role, folders)? }
+        provide { vial.sqlite.Shared } { files.accounts.add_user(username, password, role, folders)? }
     }
     fn change_user(id: i64, role: str, folders: [files.permissions.Grant], password: Option<str>) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.change_user(id, role, folders, password)? }
+        provide { vial.sqlite.Shared } { files.accounts.change_user(id, role, folders, password)? }
     }
     fn remove_user(id: i64) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.remove_user(id)? }
+        provide { vial.sqlite.Shared } { files.accounts.remove_user(id)? }
     }
     fn tokens(who: files.permissions.Access) -> Vec<files.accounts.Token> fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.tokens(who)? }
+        provide { vial.sqlite.Shared } { files.accounts.tokens(who)? }
     }
     fn add_token(who: files.permissions.Access, new: files.accounts.NewToken) -> str fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.add_token(who, new)? }
+        provide { vial.sqlite.Shared } { files.accounts.add_token(who, new)? }
     }
     fn remove_token(who: files.permissions.Access, id: i64) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.remove_token(who, id)? }
+        provide { vial.sqlite.Shared } { files.accounts.remove_token(who, id)? }
     }
     fn desktop_of(who: files.permissions.Access) -> Option<Vec<str>> fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.desktop_of(who)? }
+        provide { vial.sqlite.Shared } { files.accounts.desktop_of(who)? }
     }
     fn save_desktop(who: files.permissions.Access, folders: [str]) fails { files.accounts.Error } {
-        provide { files.database.Shared } { files.accounts.save_desktop(who, folders)? }
+        provide { vial.sqlite.Shared } { files.accounts.save_desktop(who, folders)? }
     }
 }
 

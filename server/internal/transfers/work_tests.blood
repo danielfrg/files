@@ -1,21 +1,21 @@
 namespace files.transfers
 
 test "workers do what waits, and what comes later" {
-    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, Queue.Live, EveryRight } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, vial.sqlite.Database.Queue, Queue.Live, EveryRight } {
         with_root { root =>
             // From before the server stopped.
             let _ = create(root, .Copy, ["/film.mkv"], "/to", .Ask, files.permissions.Access.all("ada"))?
             provide { Queue.Live, EveryRight } {
                 resume()?
                 let ended = scope {
-                    let database = fork { files.database.serve() }
+                    let database = fork { vial.sqlite.serve() }
                     let first = fork { work_shared(root) }
                     let second = fork { work_shared(root) }
                     let ended = start_and_wait(root)
                     Queue.close()
                     std.tasks.Task.join_ok<()>(move first)
                     std.tasks.Task.join_ok<()>(move second)
-                    files.database.Database.close()
+                    vial.sqlite.Database.close()
                     std.tasks.Task.join_ok<()>(move database)
                     ended
                 }
@@ -26,13 +26,13 @@ test "workers do what waits, and what comes later" {
     }
 }
 
-fn work_shared(root: str) needs { files.database.Database, Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    provide { files.database.Shared, EveryRight } { work(root) }
+fn work_shared(root: str) needs { vial.sqlite.Database, Queue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    provide { vial.sqlite.Shared, EveryRight } { work(root) }
 }
 
 /// Starts two more, and returns how all of them ended.
-fn start_and_wait(root: str) -> str needs { files.database.Database, Queue, std.sys.Fs, std.sys.Clock } {
-    provide { files.database.Shared } {
+fn start_and_wait(root: str) -> str needs { vial.sqlite.Database, Queue, std.sys.Fs, std.sys.Clock } {
+    provide { vial.sqlite.Shared } {
         for path in ["/shows", "/link"] { let _: Option<Transfer> = try create(root, .Copy, [path.clone()], "/to", .Ask, files.permissions.Access.all("ada")) }
         let ended = ""
         for _ in 0..500 {

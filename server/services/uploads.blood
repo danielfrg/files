@@ -9,17 +9,17 @@ pub shareable service Uploads {
 }
 
 /// They go into the folder `root`.
-pub layer Uploads.In(root: str): Uploads needs { files.database.Database, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer Uploads.In(root: str): Uploads needs { vial.sqlite.Database, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn create(who: files.permissions.Access, new: files.uploads.New) -> str fails { files.paths.Error } {
-        provide { files.database.Shared } { files.uploads.create(root, new, who)? }
+        provide { vial.sqlite.Shared } { files.uploads.create(root, new, who)? }
     }
     fn write(who: files.permissions.Access, id: str, offset: u64, bytes: [u8]) -> u64 fails { files.paths.Error } {
-        provide { files.database.Shared } { files.uploads.write(root, id, who, offset, bytes)? }
+        provide { vial.sqlite.Shared } { files.uploads.write(root, id, who, offset, bytes)? }
     }
     fn finish(who: files.permissions.Access, id: str, choice: Option<files.transfers.Choice>) -> str fails { files.paths.Error } {
-        provide { files.database.Shared } { files.uploads.finish(root, id, who, choice)? }
+        provide { vial.sqlite.Shared } { files.uploads.finish(root, id, who, choice)? }
     }
     fn cancel(who: files.permissions.Access, id: str) fails { files.paths.Error } {
-        provide { files.database.Shared } { files.uploads.cancel(root, id, who)? }
+        provide { vial.sqlite.Shared } { files.uploads.cancel(root, id, who)? }
     }
 }

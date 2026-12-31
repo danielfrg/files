@@ -76,15 +76,15 @@ pub fn remove_user(id: i64) needs { sql.Db } fails { Error } {
 
 /// Changes one's own password. The session with the token `session` goes on, and all others and the tokens end.
 pub fn change_password(who: files.permissions.Access, session: str, current: str, password: str)
-    needs { sql.Db, std.sys.Random, Attempts } fails { Error } {
+    needs { sql.Db, std.sys.Random, vial.auth.Attempts } fails { Error } {
     let key = std.text.lower(who.username)
-    let seconds = Attempts.start(key)
+    let seconds = vial.auth.Attempts.start(key)
     if seconds > 0 { fail .TooMany { seconds } }
     let old = sql"SELECT password FROM users WHERE id = ${who.user_id}".scalar_opt<str>() catch { e => fail storage(e) }
     let .Some(hashed) = old else { fail .NotFound }
-    if !password_matches(current, hashed) { fail .Invalid { message: "The current password is wrong" } }
-    Attempts.succeeded(key)
-    replace_password(who.user_id, password, hash_token(session))?
+    if !vial.auth.password_matches(current, hashed) { fail .Invalid { message: "The current password is wrong" } }
+    vial.auth.Attempts.succeeded(key)
+    replace_password(who.user_id, password, vial.auth.hash_token(session))?
 }
 
 fn replace_password(id: i64, password: str, keeps: str) needs { sql.Db, std.sys.Random } fails { Error } {

@@ -15,8 +15,8 @@ fn make_files(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 test "users and tokens get their folders, and nothing else" {
     provide {
-        std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, files.database.Database.Queue, files.transfers.Queue.Live, files.streams.Streams.Live,
-        files.downloads.Tickets.InMemory, files.accounts.Attempts.InMemory,
+        std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, vial.sqlite.Database.Queue, files.transfers.Queue.Live, files.streams.Streams.Live,
+        files.downloads.Tickets.InMemory, vial.auth.Attempts.InMemory,
     } {
         let dir = std.r#test.TempDir.with_prefix("rights")?
         defer dir.close_quiet()
@@ -30,12 +30,12 @@ test "users and tokens get their folders, and nothing else" {
         } {
             provide { files.bootstrap.App } {
                 scope {
-                    let database = fork { files.database.serve() }
+                    let database = fork { vial.sqlite.serve() }
                     let worker = fork { files.bootstrap.work(root) }
                     check_all(root)
                     files.transfers.Queue.close()
                     std.tasks.Task.join_ok<()>(move worker)
-                    files.database.Database.close()
+                    vial.sqlite.Database.close()
                     std.tasks.Task.join_ok<()>(move database)
                 }
             }

@@ -9,14 +9,14 @@ pub shareable service Trash {
 
 /// The trash of the folder `root`.
 pub layer Trash.In(root: str): Trash
-    needs { files.database.Database, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    needs { vial.sqlite.Database, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn put(who: files.permissions.Access, paths: [str]) -> Vec<files.trash.Moved> {
-        provide { files.database.Shared } { files.trash.put_as(root, who, paths) }
+        provide { vial.sqlite.Shared } { files.trash.put_as(root, who, paths) }
     }
     fn list(who: files.permissions.Access, offset: u64, limit: u64) -> files.trash.Trashed fails { files.paths.Error } {
-        provide { files.database.Shared } { files.trash.list_as(root, who, offset, limit)? }
+        provide { vial.sqlite.Shared } { files.trash.list_as(root, who, offset, limit)? }
     }
     fn restore(who: files.permissions.Access, ids: [str]) -> Vec<files.trash.Moved> {
-        provide { files.database.Shared } { files.trash.restore_as(root, who, ids) }
+        provide { vial.sqlite.Shared } { files.trash.restore_as(root, who, ids) }
     }
 }
