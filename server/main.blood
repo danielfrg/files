@@ -3,7 +3,7 @@ namespace files
 /// Starts the app. Everything it is made of is put together in `bootstrap/`.
 pub fn main()
     fails {
-        std.Malformed, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, vial.web.InvalidSetting, vial.web.NotBuilt,
+        std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, vial.web.InvalidSetting, vial.web.NotBuilt,
         files.accounts.Error, files.paths.Error, sql.Error,
     } {
     provide { std.sys.Host, std.tasks.PoolTasks } {

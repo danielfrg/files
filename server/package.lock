@@ -82,8 +82,8 @@ Lock {
       url: "https://github.com/danielfrg/vial.git"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "1685c61618990149dae6842d5ea63d89cae08431"
-      hash: "blake3:f957750eab8647ef821b39f39b4a65ceed770aa7aa610e9ec55230112c85360a"
+      commit: "021e264c3a80298af62f7a3290186efe28636047"
+      hash: "blake3:49b5ce5bf447a64bc3939038ff3e69a3fff9af0951d53f1d73728d1506c0d3c7"
       deps: ["http", "sql", "sql.sqlite"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }

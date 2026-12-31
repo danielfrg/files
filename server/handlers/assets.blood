@@ -2,10 +2,5 @@ namespace files.handlers.assets
 
 /// A file of the built frontend. Its name changes with its contents, so browsers can keep it.
 pub fn show(req: http.Request, file: str) -> http.Response needs { vial.web.WebFiles, std.sys.Fs } {
-    vial.web.serve_file(req, "assets/$file", vial.web.StaticOptions {
-        root_dir: vial.web.WebFiles.dir(),
-        index_file: .None,
-        immutable_prefix: .Some("assets/"),
-        fallback_not_found: true,
-    })
+    vial.web.serve_asset(req, file)
 }

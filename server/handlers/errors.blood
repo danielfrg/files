@@ -12,7 +12,7 @@ try { document.documentElement.dataset.colorScheme = localStorage.getItem("color
 """
 
 pub fn page_options() -> vial.web.DocumentOptions {
-    vial.web.DocumentOptions { title: "Files", head_script: PAGE_HEAD }
+    vial.web.DocumentOptions { title: "Files", head_html: PAGE_HEAD }
 }
 
 pub fn problem(status: u16, code: str, detail: str) -> http.Response {

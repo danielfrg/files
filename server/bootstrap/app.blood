@@ -110,8 +110,7 @@ fn head_of(response: http.Response) -> http.ResponseHead {
 /// The web client the pages load: Vite's dev server when `FILES_VITE` is set, the built one if not.
 pub fn frontend(settings: files.settings.Settings) -> vial.web.Frontend
     needs { std.sys.Fs } fails { vial.web.NotBuilt } {
-    if settings.vite is .Some(url) { return vial.web.assets_dev(url, "src/app.ts") }
-    vial.web.assets_built(settings.web, "src/app.ts", "")?
+    vial.web.load_frontend(settings.web, settings.vite)?
 }
 
 /// Serves until Ctrl-C or `SIGTERM`.
@@ -119,11 +118,11 @@ pub fn run(settings: files.settings.Settings)
     needs {
         http.App, http.WorkerHandler, vial.sqlite.Database, files.transfers.Queue, files.streams.Streams, sql.Db, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
     }
-    fails { std.Malformed, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, sql.Error } {
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, sql.Error } {
     files.transfers.resume()?
     let count = std.num.min(WORKERS, http.WorkerPool.max_workers())
     let opts = vial.web.ServerOptions {
-        host: "${settings.host}",
+        host: settings.host,
         port: settings.port,
         worker_threads: count,
         max_in_flight: count + WAITING,
@@ -137,7 +136,7 @@ pub fn run(settings: files.settings.Settings)
     defer pool.release()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(vial.web.server_config(opts)?)?
+    let (server, handle) = http.BoundServer.bind(vial.web.server_config(opts))?
     defer handle.release()
     std.sys.Stdio.eprintln("Files is listening on http://${settings.host}:${settings.port}")
     provide { Exchange, http.Ticker.None, http.SseHub.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {

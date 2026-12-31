@@ -44,7 +44,7 @@ A Laravel-like structure in `server/`:
 
 There are two sets of routes over the same services:
 
-- `routes/web.blood`: pages for the browser rendered with Inertia (`vial.web.inertia_render`), static assets (`vial.web.serve_file`), `/healthz` and `/mcp` (`vial.mcp` + `handlers/mcp/`).
+- `routes/web.blood`: pages for the browser rendered with Inertia (`vial.web.inertia_render`), static assets (`vial.web.serve_asset`), `/healthz` and `/mcp` (`vial.mcp` + `handlers/mcp/`).
 - `routes/api.blood`: the JSON API under `/api`, used by the web client and by tokens.
 
 Rules:
