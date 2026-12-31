@@ -211,7 +211,7 @@ const TIMES: [str; 5] = ["modified", "there_modified", "deleted", "created", "fi
 
 /// `json` with times like `2026-12-28T10:12:00Z`, and null for those that aren't known. The API has milliseconds.
 fn dated(json: str) -> str {
-    let value = std.json.Value.parse(json) catch { _ => return json.clone() }
+    let value = std.json.Value.parse(json) catch { std.json.Bad { .. } => return json.clone() }
     with_dates(value)
 }
 
@@ -241,7 +241,8 @@ fn is_time(key: str) -> bool {
 fn date_of(value: std.json.Value) -> str {
     let .Some(ms) = value.as_i64() else { return std.json.encode(value) }
     if ms == 0 { return "null" }
-    std.json.encode(std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1_000_000_000 }))
+    let sec = std.num.clamp(ms / 1000, -62_135_596_800, std.i64.MAX / 1_000_000_000)
+    std.json.encode(std.time.format_rfc3339(std.time.Timestamp { ns: sec * 1_000_000_000 }))
 }
 
 fn wrong(error: files.paths.Error) -> Wrong { Wrong { text: files.handlers.describe(error).2 } }

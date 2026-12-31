@@ -32,14 +32,18 @@ The search in the top bar looks at names in all folders that somebody may read, 
 Both are managed in the Settings.
 - Admin has all files
 - Member has the folders an admin gives them, read-only or read-write.
-- Nested folders have its own permissions.
+- Nested folders have their own permissions.
 - Rules apply to where a symlink really leads.
-- A token is for agents and scripts. It can never do more than its user and can have to its permissions
+- A token is for agents and scripts. It can never do more than its user and can have its own folder permissions.
   - Tokens can't empty the trash or change users, tokens or passwords.
 
 ## MCP
 
 Agents connect to `/mcp` with a token. In Claude Code:
+
+```sh
+claude mcp add --transport http files https://files.example.com/mcp --header "Authorization: Bearer $FILES_TOKEN"
+```
 
 They can list and search, read, write and edit text files, look at pictures, make folders, rename, copy, move, and move to the trash and back.
 

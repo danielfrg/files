@@ -1,5 +1,10 @@
 namespace files.permissions
 
+/// A person who may do everything (test helper).
+pub fn Access.all(username: str) -> Access {
+    Access { user_id: 1, username: username.clone(), role: "admin", token_id: 0, token: "", limits: [everything()] }
+}
+
 fn read(path: str) -> Grant { Grant { path: path.clone(), write: false } }
 fn write(path: str) -> Grant { Grant { path: path.clone(), write: true } }
 

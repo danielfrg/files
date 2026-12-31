@@ -24,11 +24,6 @@ pub struct Access {
     limits: Vec<Vec<Grant>>,
 }
 
-/// A person who may do everything.
-pub fn Access.all(username: str) -> Access {
-    Access { user_id: 1, username: username.clone(), role: "admin", token_id: 0, token: "", limits: [everything()] }
-}
-
 pub fn everything() -> Vec<Grant> { [Grant { path: "/", write: true }] }
 
 /// Whether nothing has to be checked.

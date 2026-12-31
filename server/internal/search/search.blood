@@ -81,11 +81,14 @@ pub fn describe(root: str, who: files.permissions.Access, path: str) -> Properti
     let next = 0u64
     while next < folders.len() {
         // One that can't be read isn't counted, and then it isn't all.
-        let inside = entries(who, top, folders[next]) catch { _ => {
-            about.complete = false
-            next += 1
-            continue
-        } }
+        let inside = match try entries(who, top, folders[next]) {
+            .Ok(found) => found,
+            .Err(_) => {
+                about.complete = false
+                next += 1
+                continue
+            }
+        }
         next += 1
         for found in inside {
             if std.sys.Clock.now() > until {
