@@ -1,8 +1,8 @@
 /*
- * Theme: cadence. Design tokens for ui-sdk components; load before components.css.
- * A Tailwind-flavored look: the system font, cool grays in light mode and slightly blue grays in
- * dark mode, a blue primary for fills, focus and selection, soft gray borders on
- * controls, 6px corners and light shadows.
+ * Theme: os. Design tokens for ui-sdk components; load before components.css.
+ * Deep Oceanic Navy surfaces in dark mode paired with glacial alabaster in light mode,
+ * a nautical sapphire blue primary for fills, focus and selection, crisp slate-blue borders,
+ * 7px control / 9px surface corners, and a floating-panel surface token (--panel).
  * Light and dark come from light-dark(): set color-scheme (or data-color-scheme) on <html>.
  * Hand-written: edit this file, then run scripts/build-design-css.mjs.
  */
@@ -10,46 +10,53 @@
 :root,
 [data-color-scheme] {
   /* Text and surfaces */
-  --ink: light-dark(#111827, #f4f4f5);
-  --paper: light-dark(#ffffff, #19191c);
-  --surface-1: light-dark(#ffffff, #1f2023);
-  --surface-2: light-dark(#ffffff, #27292c);
-  --surface-3: light-dark(#ffffff, #303136);
-  --tint: light-dark(#f3f4f6, #26272b);
-  --muted: light-dark(#6b7280, #9c9da1);
-  --line: light-dark(#d1d5db, #383a3f);
-  --line-faint: light-dark(#e5e7eb, #2b2d32);
-  --line-disabled: light-dark(#d1d5db, #4c4e54);
-  --danger: light-dark(#dc2626, #f27474);
-  --danger-tint: color-mix(in oklab, var(--danger) 9%, var(--surface-2));
-  --backdrop: light-dark(rgb(17 24 39 / 0.35), rgb(10 9 9 / 0.7));
+  --ink: light-dark(#162847, #eef2f9);
+  --paper: light-dark(#f1f4f8, #0b0f18);
+  --panel: light-dark(#ffffff, #101624);
+  --surface-1: light-dark(#ffffff, #131b2b);
+  --surface-2: light-dark(#f7f9fc, #172135);
+  --surface-3: light-dark(#ffffff, #1d2940);
+  --tint: light-dark(#e5edf5, #1d2a42);
+  --nav-hover: color-mix(in oklab, var(--tint) 65%, transparent);
+  --nav-active: light-dark(#dae3f2, #1f2b42);
+  --muted: light-dark(#526580, #8f9fb8);
+  --line: light-dark(#cbd5e4, #293852);
+  --line-faint: light-dark(#e1e8f2, #1d2940);
+  --line-disabled: light-dark(#cbd5e4, #344666);
+  --danger: light-dark(#c8321f, #f27c75);
+  --danger-tint: color-mix(in oklab, var(--danger) 11%, var(--surface-2));
+  --backdrop: light-dark(rgb(16 32 64 / 0.28), rgb(4 7 15 / 0.72));
 
   /* Primary: solid buttons, checked and selected parts, focus */
-  --accent: light-dark(#1d4fc5, #6c92e9);
+  --accent: light-dark(#254e99, #7daeff);
+  --accent-soft: color-mix(in oklab, var(--accent) 14%, transparent);
   --halo: color-mix(in oklab, var(--accent) 28%, transparent);
-  --fill: light-dark(#1d4fc5, #3b6ede);
-  --fill-hover: light-dark(#376ae2, #6c92e9);
+  --fill: light-dark(#254e99, #2b5cb8);
+  --fill-hover: light-dark(#1c3f80, #3b6fd1);
   --on-fill: #ffffff;
   --edge: var(--line);
-  --edge-hover: light-dark(#9ca3af, #55575d);
+  --edge-hover: light-dark(#98abc6, #3d5175);
   --edge-active: var(--accent);
+  --link: light-dark(#1e4b94, #8eb9ff);
 
   /* Elevation */
-  --shadow-drop: 0 1px 2px rgb(15 23 42 / 0.06);
-  --shadow-drop-pressed: 0 0 0 rgb(15 23 42 / 0);
-  --shadow-1: 0 0 0 1px var(--line-faint), 0 1px 2px rgb(15 23 42 / 0.05);
-  --shadow-float: 0 6px 14px light-dark(rgb(24 39 75 / 0.09), rgb(0 0 0 / 0.45));
+  --shadow-drop: 0 1px 2px light-dark(rgb(17 22 34 / 0.05), rgb(0 0 0 / 0.35));
+  --shadow-drop-pressed: 0 0 0 rgb(17 22 34 / 0);
+  --shadow-1: 0 0 0 1px var(--line-faint), var(--shadow-drop);
+  --shadow-float: 0 10px 28px light-dark(rgb(17 22 34 / 0.12), rgb(0 0 0 / 0.62));
   --shadow-2: 0 0 0 1px var(--line-faint), var(--shadow-float);
   --shadow-3:
-    0 0 0 1px var(--line-faint), 0 22px 44px -14px light-dark(rgb(3 8 19 / 0.15), rgb(0 0 0 / 0.6)),
-    0 4px 15px -4px light-dark(rgb(3 8 19 / 0.18), rgb(0 0 0 / 0.5));
+    0 0 0 1px var(--line-faint),
+    0 22px 44px -14px light-dark(rgb(17 22 34 / 0.18), rgb(0 0 0 / 0.68)),
+    0 4px 15px -4px light-dark(rgb(17 22 34 / 0.16), rgb(0 0 0 / 0.52));
 
   /* Shape */
   --radius-xs: 4px;
-  --radius-row: 4px;
-  --radius-control: 6px;
-  --radius-surface: 8px;
-  --radius-popup: 8px;
+  --radius-row: 5px;
+  --radius-control: 7px;
+  --radius-surface: 9px;
+  --radius-popup: 9px;
+  --radius-window: 10px;
   --radius-full: 9999px;
 
   /* Spacing and sizes */
@@ -77,11 +84,54 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --leading: 20px;
 
+  /* Motion */
   --duration: 0.15s;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: linear(
+    0,
+    0.012,
+    0.047 2.2%,
+    0.184 5%,
+    0.562 11.4%,
+    0.785 15.8%,
+    0.935 20.4%,
+    1.022 25.4%,
+    1.053 29.8%,
+    1.055 34.4%,
+    1.031 44.2%,
+    1.007 55.6%,
+    0.998 67.8%,
+    1
+  );
+  --ease-spring-snappy: linear(
+    0,
+    0.016,
+    0.064 2.4%,
+    0.25 5.6%,
+    0.68 12.2%,
+    0.91 17.6%,
+    1.032 23.8%,
+    1.062 28.4%,
+    1.041 36.2%,
+    1.008 48.4%,
+    0.998 62%,
+    1
+  );
+  --dur-fast: 130ms;
+  --dur-base: 220ms;
+  --dur-spring: 420ms;
+  --dur-slow: 540ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration: 0s;
+    --ease-spring: ease-out;
+    --ease-spring-snappy: ease-out;
+    --dur-fast: 0s;
+    --dur-base: 120ms;
+    --dur-spring: 140ms;
+    --dur-slow: 160ms;
   }
 }

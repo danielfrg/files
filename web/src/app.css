@@ -9,9 +9,9 @@
 
 :root {
   /* What the windows are on. */
-  --desktop: light-dark(#e3e7ed, #141619);
+  --desktop: var(--paper);
   /* The side of a window, where one chooses what it shows. */
-  --side: light-dark(#f7f8fa, #1b1c1f);
+  --side: var(--surface-2);
 }
 
 body {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SlidingIndicator } from "../../design-system/custom/sliding-indicator";
   import { desktop } from "../../desktop/desktop.svelte";
   import { dragOver, drop } from "../../desktop/dragging";
   import Icon from "../../icons/Icon.svelte";
@@ -19,7 +20,7 @@
   <button
     type="button"
     title={to}
-    class={{ target: dropAt === to }}
+    class={["ds-nav-item", { target: dropAt === to }]}
     aria-current={to === here ? "true" : undefined}
     onclick={() => onvisit(to)}
     ondragover={(event) => (dropAt = dragOver(event, to) ? to : undefined)}
@@ -29,18 +30,19 @@
       void drop(event, to);
     }}
   >
-    <Icon shape="folder" /><span>{name}</span>
+    <Icon shape="folder" /><span class="ds-nav-label">{name}</span>
   </button>
 {/snippet}
 
-<nav aria-label="Places">
+<nav class="ds-nav" aria-label="Places">
+  <SlidingIndicator axis="y" variant="pill" key={here} />
   {@render place("/", "All files")}
   {#if folders.length > 0}
     <hr />
     {#each folders as folder (folder)}{@render place(folder, nameOf(folder))}{/each}
   {/if}
   <hr />
-  <button type="button" onclick={ontrash}><Icon shape="trash" /><span>Trash</span></button>
+  <button class="ds-nav-item" type="button" onclick={ontrash}><Icon shape="trash" /><span class="ds-nav-label">Trash</span></button>
 </nav>
 
 <style>
@@ -54,41 +56,12 @@
     scrollbar-color: var(--line) transparent;
     scrollbar-width: thin;
   }
-  button {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 10px;
-    width: 100%;
-    height: 32px;
-    padding-inline: 10px;
-    border: 0;
-    border-radius: var(--radius-control);
-    background: none;
-    box-shadow: none;
-    color: var(--ink);
-    font: inherit;
-    font-size: var(--text-sm);
-    text-align: start;
-  }
   /* One target for what is dragged. */
   button > :global(*) {
     pointer-events: none;
   }
-  button:hover {
-    background: color-mix(in oklab, var(--ink) 5%, transparent);
-  }
-  button[aria-current] {
-    background: color-mix(in oklab, var(--ink) 9%, transparent);
-    font-weight: 500;
-  }
   button.target {
     box-shadow: inset 0 0 0 2px var(--accent);
-  }
-  span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   hr {
     height: 1px;

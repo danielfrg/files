@@ -4,6 +4,7 @@
 /server/files
 
 .DS_Store
+/icon/out/
 
 # Web
 node_modules/

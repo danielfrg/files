@@ -5,7 +5,7 @@
   import { Input } from "@ui-sdk/svelte/input";
   import { PasswordInput, PasswordInputControl, PasswordInputToggle } from "@ui-sdk/svelte/password-input";
   import Layout from "../../desktop/Layout.svelte";
-  import Icon from "../../icons/Icon.svelte";
+  import Logo from "../../components/Logo.svelte";
   import { logIn } from "../../lib/api";
 
   let error = $state("");
@@ -31,7 +31,7 @@
 <Layout>
   <main>
     <form onsubmit={submit}>
-      <h1><Icon shape="folder" />Files</h1>
+      <h1><Logo size={34} />Files</h1>
       <Field name="username">
         <FieldLabel>Username</FieldLabel>
         <Input name="username" autocomplete="username" autocapitalize="none" spellcheck={false} autofocus required />

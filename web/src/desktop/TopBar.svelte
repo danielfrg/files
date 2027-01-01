@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { LogOut, Plus, Settings } from "@lucide/svelte";
+  import { LogOut, Settings } from "@lucide/svelte";
   import { Button } from "@ui-sdk/svelte/button";
   import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/svelte/menu";
   import { ThemeToggle } from "../design-system/custom/theme-toggle";
   import type { Match, User } from "../lib/types";
   import Icon from "../icons/Icon.svelte";
+  import Logo from "../components/Logo.svelte";
   import { appOf } from "./apps";
   import { isDragging } from "./dragging";
   import { isFromComputer } from "./dropped";
@@ -30,6 +31,7 @@
   let { user, windows, activeId, onnew, onfound, onsettings, onchoose, onraise, onlogout }: Props = $props();
 
   const shown = $derived(windows.map((window) => ({ window, icon: appOf(window.app)?.icon })));
+  let logo = $state<Logo>();
 
   const HOLD_MS = 500;
   let holding: ReturnType<typeof setTimeout> | undefined;
@@ -42,7 +44,18 @@
 
 <header>
   <div class="group windows">
-    <Button data-variant="ghost" class="square" aria-label="New Files window" title="New Files window" onclick={onnew}><Plus aria-hidden="true" /></Button>
+    <Button
+      data-variant="ghost"
+      class="square logo-btn"
+      aria-label="New Files window"
+      title="New Files window"
+      onclick={() => {
+        logo?.animate();
+        onnew();
+      }}
+    >
+      <Logo bind:this={logo} interactive={false} size={26} />
+    </Button>
     <nav aria-label="Windows">
       {#each shown as { window, icon } (window.id)}
         <button
@@ -107,6 +120,9 @@
     flex: none;
     width: var(--size);
     padding: 0;
+  }
+  header :global(.square.logo-btn) {
+    overflow: visible;
   }
   header :global([data-slot="menu-trigger"].user) {
     width: var(--size);
